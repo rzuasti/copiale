@@ -184,19 +184,25 @@ impl fmt::Debug for RetryRequest {
 }
 
 /// A message as it went out, to send again when a recipient can't decrypt
-/// it. `Debug` hides the content.
-#[derive(Clone, PartialEq, Eq)]
+/// it: one copy for those it was sent to, one for this account's other
+/// devices.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Resendable {
-    /// Who got it, with the devices it went to, this account's other
-    /// devices aside: empty for Note to Self.
+    pub copies: Vec<SentCopy>,
+}
+
+/// What some recipients got. `Debug` hides the content.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SentCopy {
+    /// Who got it, with the devices it went to.
     pub recipients: Vec<(ServiceId, Vec<u32>)>,
     /// As the backend encodes it.
     pub content: Vec<u8>,
 }
 
-impl fmt::Debug for Resendable {
+impl fmt::Debug for SentCopy {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Resendable")
+        f.debug_struct("SentCopy")
             .field("recipients", &self.recipients)
             .field("content_bytes", &self.content.len())
             .finish()

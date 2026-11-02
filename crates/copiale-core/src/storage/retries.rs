@@ -100,33 +100,39 @@ impl Database {
         resendable: &Resendable,
         now: Timestamp,
     ) -> Result<(), StorageError> {
-        if resendable.recipients.is_empty() {
+        let copies = resendable
+            .copies
+            .iter()
+            .filter(|copy| !copy.recipients.is_empty());
+        if copies.clone().next().is_none() {
             return Ok(());
         }
         let mut tx = self.begin_write().await?;
-        let id: i64 = sqlx::query_scalar(
-            "INSERT INTO send_log (sent_at, message_sent_at, content, logged_at)
-             VALUES (?, ?, ?, ?) RETURNING id",
-        )
-        .bind(millis(sent_at))
-        .bind(millis(message_sent_at))
-        .bind(resendable.content.as_slice())
-        .bind(millis(now))
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(database_error)?;
-        for (recipient, devices) in &resendable.recipients {
-            for device in devices {
-                sqlx::query(
-                    "INSERT OR IGNORE INTO send_log_recipients (log_id, recipient, device)
-                     VALUES (?, ?, ?)",
-                )
-                .bind(id)
-                .bind(recipient.uuid().as_bytes().as_slice())
-                .bind(device)
-                .execute(&mut *tx)
-                .await
-                .map_err(database_error)?;
+        for copy in copies {
+            let id: i64 = sqlx::query_scalar(
+                "INSERT INTO send_log (sent_at, message_sent_at, content, logged_at)
+                 VALUES (?, ?, ?, ?) RETURNING id",
+            )
+            .bind(millis(sent_at))
+            .bind(millis(message_sent_at))
+            .bind(copy.content.as_slice())
+            .bind(millis(now))
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(database_error)?;
+            for (recipient, devices) in &copy.recipients {
+                for device in devices {
+                    sqlx::query(
+                        "INSERT OR IGNORE INTO send_log_recipients (log_id, recipient, device)
+                         VALUES (?, ?, ?)",
+                    )
+                    .bind(id)
+                    .bind(recipient.uuid().as_bytes().as_slice())
+                    .bind(device)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(database_error)?;
+                }
             }
         }
         tx.commit().await.map_err(database_error)?;
@@ -179,6 +185,7 @@ fn content_json(content: &Content) -> Result<String, StorageError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend::SentCopy;
     use crate::model::{
         Change, ConversationId, GroupInfo, GroupMasterKey, GroupRef, Member, MessageChange,
     };
@@ -187,8 +194,10 @@ mod tests {
     /// Sent to device 1 of each recipient.
     fn resendable(recipients: &[u128], content: &[u8]) -> Resendable {
         Resendable {
-            recipients: recipients.iter().map(|n| (peer(*n), vec![1])).collect(),
-            content: content.to_vec(),
+            copies: vec![SentCopy {
+                recipients: recipients.iter().map(|n| (peer(*n), vec![1])).collect(),
+                content: content.to_vec(),
+            }],
         }
     }
 
@@ -404,8 +413,10 @@ mod tests {
     async fn sends_are_resent_only_to_devices_that_got_them() {
         let (_dir, db) = db().await;
         let sent = Resendable {
-            recipients: vec![(peer(1), vec![1, 3]), (peer(2), vec![2])],
-            content: b"group".to_vec(),
+            copies: vec![SentCopy {
+                recipients: vec![(peer(1), vec![1, 3]), (peer(2), vec![2])],
+                content: b"group".to_vec(),
+            }],
         };
         db.log_send(at(10), at(10), &sent, at(10)).await.unwrap();
 
@@ -415,6 +426,31 @@ mod tests {
         assert!(find(2, 2).await.unwrap().is_some());
         assert_eq!(find(1, 2).await.unwrap(), None, "linked after the send");
         assert_eq!(find(2, 1).await.unwrap(), None, "another member's device");
+        db.close().await;
+    }
+
+    #[tokio::test]
+    async fn own_devices_get_their_sync_copy_back() {
+        let (_dir, db) = db().await;
+        let sent = Resendable {
+            copies: vec![
+                SentCopy {
+                    recipients: vec![(peer(1), vec![1])],
+                    content: b"message".to_vec(),
+                },
+                SentCopy {
+                    recipients: vec![(peer(9), vec![2, 3])],
+                    content: b"sync".to_vec(),
+                },
+            ],
+        };
+        db.log_send(at(10), at(10), &sent, at(10)).await.unwrap();
+
+        let find = |n, device| db.resendable(peer(n), device, at(10), at(0));
+        assert_eq!(find(1, 1).await.unwrap().unwrap(), b"message");
+        assert_eq!(find(9, 2).await.unwrap().unwrap(), b"sync");
+        assert_eq!(find(9, 3).await.unwrap().unwrap(), b"sync");
+        assert_eq!(find(9, 1).await.unwrap(), None);
         db.close().await;
     }
 

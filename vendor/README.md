@@ -59,6 +59,9 @@ each one once its patches are merged and the pin is updated.
     after a retry request, or stale, failed to encrypt and was deleted with
     its earlier states before trying again; a send now starts a new session
     over it, as when none is stored. Not upstream yet.
+  - `patches/libsignal-service-sent-sync.patch`. `SentMessage::sync` is the
+    sync transcript as it went out and the devices it reached, to answer
+    retry requests from this account's other devices. Not upstream yet.
 - **Used via:** `[patch."https://github.com/whisperfish/libsignal-service-rs"]`
   in the root `Cargo.toml`.
 
@@ -122,6 +125,9 @@ libsignal-service git hash back to `nix/package.nix`.
     an admin ended it, which presage's store doesn't keep. Upstream: the
     second commit of
     [whisperfish/presage#468](https://github.com/whisperfish/presage/pull/468).
+  - `patches/presage-sent-sync.patch`, on top of libsignal-service's.
+    `SentContent::sync` carries the sync transcript, to keep for retry
+    requests from this account's other devices. Not upstream yet.
 - **Used via:** `[patch."https://github.com/whisperfish/presage"]` in the
   root `Cargo.toml`.
 

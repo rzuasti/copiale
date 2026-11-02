@@ -22,7 +22,7 @@ use presage::libsignal_service::proto::{
     typing_message,
 };
 use presage::libsignal_service::protocol::{
-    Aci, DecryptionErrorMessage, Fingerprint, IdentityKeyStore as _, ProtocolAddress,
+    Aci, DecryptionErrorMessage, DeviceId, Fingerprint, IdentityKeyStore as _, ProtocolAddress,
     ServiceId as SignalServiceId,
 };
 use presage::libsignal_service::push_service::DEFAULT_DEVICE_ID;
@@ -41,7 +41,7 @@ use super::incoming::{identity_key, incoming, service_id};
 use super::store::AppStore;
 use crate::backend::{
     Ack, BackendError, CreatedGroup, Incoming, Linker, PeerIdentity, Resendable, RetryRequest,
-    SignalBackend, StoredChats,
+    SentCopy, SignalBackend, StoredChats,
 };
 use crate::model::{
     Attachment, BlockedList, ChatRef, Destination, GroupInfo, GroupMasterKey, GroupMembers,
@@ -239,6 +239,7 @@ impl SignalBackend for PresageBackend {
         let mut manager = self.manager.clone();
         let me = manager.registration_data().service_ids.aci;
         let at = timestamp.as_millis();
+        let own_id = ServiceId::new(me);
         async move {
             let group_v2 = match destination {
                 Destination::Group(group) => {
@@ -308,17 +309,24 @@ impl SignalBackend for PresageBackend {
                 }
             }
             .map_err(presage_error)?;
-            Ok(Resendable {
+            let device_ids = |devices: &[DeviceId]| -> Vec<u32> {
+                devices.iter().map(|device| u32::from(*device)).collect()
+            };
+            let mut copies = vec![SentCopy {
                 recipients: sent
                     .recipients
                     .iter()
                     .map(|(recipient, devices)| {
-                        let devices = devices.iter().map(|device| u32::from(*device)).collect();
-                        (ServiceId::new(recipient.raw_uuid()), devices)
+                        (ServiceId::new(recipient.raw_uuid()), device_ids(devices))
                     })
                     .collect(),
                 content: sent.content.encode_to_vec(),
-            })
+            }];
+            copies.extend(sent.sync.map(|sync| SentCopy {
+                recipients: vec![(own_id, device_ids(&sync.devices))],
+                content: sync.content.encode_to_vec(),
+            }));
+            Ok(Resendable { copies })
         }
         .boxed_local()
     }

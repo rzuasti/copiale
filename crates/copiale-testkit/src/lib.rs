@@ -11,7 +11,7 @@ use copiale_core::{
     Ack, Attachment, BackendError, BlockedList, ChatRef, Clock, Contact, CreatedGroup, Destination,
     GroupInfo, GroupMasterKey, GroupMembers, IdentityKey, Incoming, Linker, Member, MessageBody,
     Outgoing, PeerIdentity, RemoteAttachment, RequestResponse, Resendable, RetryRequest,
-    SafetyNumber, ServiceId, SignalBackend, StoredChats, Timestamp,
+    SafetyNumber, SentCopy, ServiceId, SignalBackend, StoredChats, Timestamp,
 };
 use futures::future::LocalBoxFuture;
 use futures::stream::LocalBoxStream;
@@ -327,9 +327,18 @@ impl SignalBackend for FakeBackend {
                     outgoing,
                     timestamp,
                 });
-                Resendable {
+                // Our other devices, if scripted, get a sync copy.
+                let own = service_id(OWN_ID);
+                let sync = state.devices.get(&own).map(|devices| SentCopy {
+                    recipients: vec![(own, devices.clone())],
+                    content: content.clone(),
+                });
+                let copy = SentCopy {
                     recipients,
                     content,
+                };
+                Resendable {
+                    copies: std::iter::once(copy).chain(sync).collect(),
                 }
             }))
         }

@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ricardo Zuasti <rzuasti@pm.me>
+Date: Mon, 2 Nov 2026 12:00:00 -0500
+Subject: [PATCH] feat: keep the sync transcript with what was sent
+
+SentContent::sync carries the sync transcript, to resend when another of
+this account's devices can't decrypt it.
+---
+diff --git a/src/manager/registered.rs b/src/manager/registered.rs
+index 514238d..330f5f8 100644
+--- a/src/manager/registered.rs
++++ b/src/manager/registered.rs
+@@ -1213,6 +1213,7 @@ impl<S: Store> Manager<S, Registered> {
+                 vec![(recipient, sent_message.devices)]
+             },
+             content: content_body.clone().into_proto(),
++            sync: sent_message.sync,
+         };
+ 
+         // save the message
+@@ -1985,6 +1986,9 @@ impl<S: Store> Manager<S, Registered> {
+                 })
+                 .collect(),
+             content: content_body.clone().into_proto(),
++            sync: results
++                .iter()
++                .find_map(|result| result.as_ref().ok()?.sync.clone()),
+         };
+ 
+         // TODO: Handle the NotFound error in the future by removing all sessions to this UUID and marking it as unregistered, not sending any messages to this contact anymore.
+diff --git a/src/model/messages.rs b/src/model/messages.rs
+index 06c4fda..8ad4ce1 100644
+--- a/src/model/messages.rs
++++ b/src/model/messages.rs
+@@ -1,4 +1,5 @@
+ use libsignal_service::{
++    sender::SentSync,
+     cipher::DecryptionFailure,
+     prelude::{Content, Uuid},
+     proto,
+@@ -54,4 +55,6 @@ pub struct SentContent {
+     /// Answer retry requests only from those devices.
+     pub recipients: Vec<(ServiceId, Vec<DeviceId>)>,
+     pub content: proto::Content,
++    /// What this account's other devices got instead.
++    pub sync: Option<SentSync>,
+ }

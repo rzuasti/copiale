@@ -27,7 +27,7 @@ pub use actor::{
 };
 pub use backend::{
     Ack, BackendError, CreatedGroup, Incoming, Linker, PeerIdentity, Resendable, RetryRequest,
-    SignalBackend, StoredChats, Undecryptable,
+    SentCopy, SignalBackend, StoredChats, Undecryptable,
 };
 pub use clock::{Clock, SystemClock};
 pub use dirs::{create_private_dir, downloads_dir, runtime_dir};

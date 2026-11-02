@@ -1,4 +1,5 @@
 use libsignal_service::{
+    sender::SentSync,
     cipher::DecryptionFailure,
     prelude::{Content, Uuid},
     proto,
@@ -54,4 +55,6 @@ pub struct SentContent {
     /// Answer retry requests only from those devices.
     pub recipients: Vec<(ServiceId, Vec<DeviceId>)>,
     pub content: proto::Content,
+    /// What this account's other devices got instead.
+    pub sync: Option<SentSync>,
 }

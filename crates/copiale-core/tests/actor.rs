@@ -4300,6 +4300,40 @@ async fn retry_requests_are_answered_only_from_devices_that_got_the_message() {
 }
 
 #[tokio::test]
+async fn our_other_devices_get_their_sync_copy_resent() {
+    let (_dir, mut running) = ready().await;
+    running.network.set_devices(service_id(OWN_ID), &[4]);
+    let chat = open_chat(&mut running, 2).await;
+    let message = sent_text(&mut running, chat, "hi").await;
+
+    running
+        .network
+        .deliver(retry_requested_by(OWN_ID, 4, message.sent_at, true));
+
+    until(&running, |network| !network.resent().is_empty()).await;
+    assert_eq!(running.network.resent()[0].0, service_id(OWN_ID));
+    assert_eq!(running.network.resent()[0].1.timestamp, message.sent_at);
+    assert_eq!(running.network.null_messages(), []);
+    stop(running).await;
+}
+
+#[tokio::test]
+async fn note_to_self_is_resent_to_our_other_devices() {
+    let (_dir, mut running) = ready().await;
+    running.network.set_devices(service_id(OWN_ID), &[4]);
+    let chat = open_chat(&mut running, OWN_ID).await;
+    let message = sent_text(&mut running, chat, "hi").await;
+
+    running
+        .network
+        .deliver(retry_requested_by(OWN_ID, 4, message.sent_at, false));
+
+    until(&running, |network| !network.resent().is_empty()).await;
+    assert_eq!(running.network.resent()[0].0, service_id(OWN_ID));
+    stop(running).await;
+}
+
+#[tokio::test]
 async fn group_messages_are_resent_to_members_who_ask() {
     let (_dir, mut running) = ready().await;
     running.network.set_group(group_key(1), dev_group(3));

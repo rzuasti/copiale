@@ -1213,6 +1213,7 @@ impl<S: Store> Manager<S, Registered> {
                 vec![(recipient, sent_message.devices)]
             },
             content: content_body.clone().into_proto(),
+            sync: sent_message.sync,
         };
 
         // save the message
@@ -1985,6 +1986,9 @@ impl<S: Store> Manager<S, Registered> {
                 })
                 .collect(),
             content: content_body.clone().into_proto(),
+            sync: results
+                .iter()
+                .find_map(|result| result.as_ref().ok()?.sync.clone()),
         };
 
         // TODO: Handle the NotFound error in the future by removing all sessions to this UUID and marking it as unregistered, not sending any messages to this contact anymore.

@@ -1,0 +1,129 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ricardo Zuasti <rzuasti@pm.me>
+Date: Mon, 2 Nov 2026 12:00:00 -0500
+Subject: [PATCH] feat: return the sync transcript a send went out with
+
+SentMessage::sync is the sync transcript as it went out and the devices it
+reached, to answer retry requests from this account's other devices. A
+group send has it on its first successful result.
+---
+diff --git a/src/sender.rs b/src/sender.rs
+index 4ee194f..0cedea3 100644
+--- a/src/sender.rs
++++ b/src/sender.rs
+@@ -72,6 +72,17 @@ pub struct SentMessage {
+     pub used_identity_key: IdentityKey,
+     pub unidentified: bool,
+     pub needs_sync: bool,
++    /// The sync transcript sent with it, if any; a group send has it on its
++    /// first successful result.
++    pub sync: Option<SentSync>,
++}
++
++/// A sync transcript as it went to this account's other devices, to answer
++/// their retry requests.
++#[derive(Debug, Clone)]
++pub struct SentSync {
++    pub content: crate::proto::Content,
++    pub devices: Vec<DeviceId>,
+ }
+ 
+ /// Attachment specification to be used for uploading.
+@@ -394,7 +405,7 @@ where
+                     None,
+                 )
+             {
+-                return self
++                let sent = self
+                     .try_send_message(
+                         *recipient,
+                         None,
+@@ -403,7 +414,15 @@ where
+                         include_pni_signature,
+                         online,
+                     )
+-                    .await;
++                    .await?;
++                let sync = SentSync {
++                    content: sync_message.into_proto(),
++                    devices: sent.devices.clone(),
++                };
++                return Ok(SentMessage {
++                    sync: Some(sync),
++                    ..sent
++                });
+             } else {
+                 error!("could not create sync message from message to self");
+                 return SendMessageResult::Err(
+@@ -449,15 +468,24 @@ where
+             };
+             if let Some(body) = sync_body {
+                 debug!("sending multi-device sync message");
+-                self.try_send_message(
+-                    self.local_aci.into(),
+-                    None,
+-                    &body,
+-                    timestamp,
+-                    false,
+-                    false,
+-                )
+-                .await?;
++                let synced = self
++                    .try_send_message(
++                        self.local_aci.into(),
++                        None,
++                        &body,
++                        timestamp,
++                        false,
++                        false,
++                    )
++                    .await?;
++                let sync = SentSync {
++                    content: body.into_proto(),
++                    devices: synced.devices,
++                };
++                return result.map(|sent| SentMessage {
++                    sync: Some(sync),
++                    ..sent
++                });
+             }
+         }
+ 
+@@ -523,7 +551,7 @@ where
+             {
+                 // Note: the result of sending a sync message is not included in results
+                 // See Signal Android `SignalServiceMessageSender.java:2817`
+-                if let Err(error) = self
++                match self
+                     .try_send_message(
+                         self.local_aci.into(),
+                         None,
+@@ -534,7 +562,19 @@ where
+                     )
+                     .await
+                 {
+-                    error!(%error, "failed to send a synchronization message");
++                    Ok(synced) => {
++                        if let Some(Ok(sent)) =
++                            results.iter_mut().find(|result| result.is_ok())
++                        {
++                            sent.sync = Some(SentSync {
++                                content: sync_message.into_proto(),
++                                devices: synced.devices,
++                            });
++                        }
++                    },
++                    Err(error) => {
++                        error!(%error, "failed to send a synchronization message");
++                    },
+                 }
+             } else {
+                 error!("could not create sync message from a group message")
+@@ -766,6 +806,7 @@ where
+                         used_identity_key,
+                         unidentified: unidentified_access.is_some(),
+                         needs_sync,
++                        sync: None,
+                     });
+                 },
+                 Err(ServiceError::Unauthorized)
