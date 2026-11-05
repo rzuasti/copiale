@@ -127,6 +127,13 @@
       "default": false
     },
     {
+      "table": "layout",
+      "key": "sender_tint",
+      "description": "Log and blocks messages faintly tinted in their sender's color.",
+      "type": "bool",
+      "default": true
+    },
+    {
       "table": "composer",
       "key": "convert_emoticons",
       "description": "Typed emoticons such as `:)` become emoji.",

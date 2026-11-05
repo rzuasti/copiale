@@ -58,13 +58,28 @@ impl Default for Typography {
 }
 
 /// `[layout]`
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Layout {
     pub density: Density,
     pub message_style: MessageStyle,
     pub timestamps: TimestampVisibility,
     pub clock: TimeFormat,
     pub avatars: bool,
+    /// Log and blocks messages faintly tinted in their sender's color.
+    pub sender_tint: bool,
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        Self {
+            density: Density::default(),
+            message_style: MessageStyle::default(),
+            timestamps: TimestampVisibility::default(),
+            clock: TimeFormat::default(),
+            avatars: false,
+            sender_tint: true,
+        }
+    }
 }
 
 /// `[composer]`
@@ -322,6 +337,8 @@ settings! {
     Clock(TimeFormat): layout.clock,
     /// Avatars in the chat list.
     Avatars(bool): layout.avatars,
+    /// Log and blocks messages faintly tinted in their sender's color.
+    SenderTint(bool): layout.sender_tint,
     /// Typed emoticons such as `:)` become emoji.
     ConvertEmoticons(bool): composer.convert_emoticons,
     /// Window background opacity; text stays opaque.

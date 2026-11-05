@@ -58,6 +58,7 @@ pub enum Field {
     Timestamps,
     Clock,
     Avatars,
+    SenderTint,
     Emoticons,
     Opacity,
     Blur,
@@ -71,7 +72,7 @@ pub enum Field {
 }
 
 /// All rows, in order.
-pub const FIELDS: [Field; 21] = [
+pub const FIELDS: [Field; 22] = [
     Field::Theme,
     Field::UiFont,
     Field::MonoFont,
@@ -83,6 +84,7 @@ pub const FIELDS: [Field; 21] = [
     Field::Timestamps,
     Field::Clock,
     Field::Avatars,
+    Field::SenderTint,
     Field::Emoticons,
     Field::Opacity,
     Field::Blur,
@@ -167,9 +169,12 @@ impl Field {
             Self::UiFont | Self::MonoFont | Self::BodyFont | Self::FontSize | Self::LineHeight => {
                 Section::Typography
             }
-            Self::Density | Self::MessageStyle | Self::Timestamps | Self::Clock | Self::Avatars => {
-                Section::Layout
-            }
+            Self::Density
+            | Self::MessageStyle
+            | Self::Timestamps
+            | Self::Clock
+            | Self::Avatars
+            | Self::SenderTint => Section::Layout,
             Self::Emoticons => Section::Composer,
             Self::Opacity | Self::Blur | Self::CaptureProtection | Self::Hotkey => Section::Window,
             Self::NotificationContent => Section::Notifications,
@@ -191,6 +196,7 @@ impl Field {
             Self::Timestamps => "Timestamps",
             Self::Clock => "Clock",
             Self::Avatars => "Avatars",
+            Self::SenderTint => "Sender tint",
             Self::Emoticons => "Convert emoticons",
             Self::Opacity => "Opacity",
             Self::Blur => "Blur",
@@ -228,6 +234,7 @@ impl Field {
             Self::Hotkey if hotkey::SUPPORTED => Some("shows or hides Copiale from any app"),
             Self::Hotkey => Some("bind copiale --toggle to a key instead"),
             Self::Avatars => Some("in the chat list"),
+            Self::SenderTint => Some("log and blocks rows in the sender's color"),
             Self::Emoticons => Some(":) becomes 🙂 as you type"),
             Self::Theme => Some("custom ones in the config file"),
             Self::Unlink => Some("deletes messages on this device"),
@@ -268,6 +275,7 @@ impl Field {
             Self::Timestamps => choice(layout.timestamps),
             Self::Clock => choice(layout.clock),
             Self::Avatars => Value::Toggle(layout.avatars),
+            Self::SenderTint => Value::Toggle(layout.sender_tint),
             Self::Emoticons => Value::Toggle(config.composer.convert_emoticons),
             Self::Opacity => Value::Number(format!("{:.0}%", config.window.opacity * 100.)),
             Self::Blur => Value::Toggle(config.window.blur),
@@ -321,6 +329,7 @@ impl Field {
             Self::Timestamps => Setting::Timestamps(nudge(layout.timestamps, step)?),
             Self::Clock => Setting::Clock(nudge(layout.clock, step)?),
             Self::Avatars => Setting::Avatars(!layout.avatars),
+            Self::SenderTint => Setting::SenderTint(!layout.sender_tint),
             Self::Emoticons => Setting::ConvertEmoticons(!config.composer.convert_emoticons),
             Self::Opacity => {
                 let twentieths = (window.opacity * 20.).round() + f64::from(step);
@@ -365,7 +374,11 @@ impl Field {
             Self::NotificationContent => Activation::Change(Setting::NotificationContent(cycle(
                 config.notifications.content,
             ))),
-            Self::Avatars | Self::Emoticons | Self::Blur | Self::CaptureProtection => self
+            Self::Avatars
+            | Self::SenderTint
+            | Self::Emoticons
+            | Self::Blur
+            | Self::CaptureProtection => self
                 .step(config, 1)
                 .map_or(Activation::Nothing, Activation::Change),
             Self::Hotkey if hotkey::SUPPORTED => Activation::Record,
@@ -854,6 +867,9 @@ mod tests {
         };
         config.set(&setting);
         assert!(!config.layout.avatars);
+        assert_eq!(Field::SenderTint.value(&config, None), Value::Toggle(true));
+        stepped(&mut config, Field::SenderTint, 1);
+        assert!(!config.layout.sender_tint);
         stepped(&mut config, Field::Blur, 1);
         assert!(config.window.blur);
         assert_eq!(Field::Emoticons.value(&config, None), Value::Toggle(true));

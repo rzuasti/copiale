@@ -1664,6 +1664,19 @@ fn reactions_show_on_their_message_in_every_style(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn groups_stand_apart_outside_their_rows(cx: &mut TestAppContext) {
+    let ui = Ui::ready(cx);
+    chat_with_recent(&ui, cx);
+    cx.update(|cx| settings::change(Setting::Density(Density::Roomy), cx));
+    for (style, gap) in [(MessageStyle::Log, 10.), (MessageStyle::Blocks, 20.)] {
+        set_style(&ui, style, cx);
+        let first = bounds(&ui, ("row", 10u64), cx);
+        let second = bounds(&ui, ("row", 11u64), cx);
+        assert_eq!(second.top() - first.bottom(), px(gap), "{style:?}");
+    }
+}
+
+#[gpui_kit::test]
 fn bubble_reactions_keep_their_room(cx: &mut TestAppContext) {
     let ui = Ui::ready(cx);
     ui.click(("conversation", 1u64), cx);
@@ -2480,7 +2493,7 @@ fn settings_mirror_the_account(cx: &mut TestAppContext) {
         Some(account)
     );
     open_settings(&ui, "account", cx);
-    assert!(ui.shows(("setting", 19u64), cx));
+    assert!(ui.shows(("setting", 20u64), cx));
     ui.press("right", cx);
     ui.press("enter", cx);
     assert_eq!(config(cx), Config::default());

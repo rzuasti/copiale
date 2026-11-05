@@ -40,6 +40,9 @@ const PREFIX_SIZE: Rems = rems(0.875);
 
 const MAX_SENDER_CHARS: usize = 24;
 
+/// Opacity of a row's sender-colored tint: barely there.
+const ROW_TINT: f32 = 0.025;
+
 /// A bubble's reaction pill: its height, how far it rises above its slot
 /// (the column's gap, then 8px over the bubble's bottom edge), and how far
 /// in from the bubble's side.
@@ -271,6 +274,7 @@ impl ChatView {
                 message_style: layout.message_style,
                 spacing,
                 timestamps: layout.timestamps,
+                sender_tint: layout.sender_tint,
                 time: self.chat.clock().time(row.message.sent_at),
                 media: RefCell::new(self.render_media(&row, spacing.media, cx)),
                 quick: match row.reacting {
@@ -302,6 +306,8 @@ struct LogStyle {
     message_style: MessageStyle,
     spacing: Spacing,
     timestamps: TimestampVisibility,
+    /// Log and blocks rows tinted in their sender's color.
+    sender_tint: bool,
     /// The message's own time, for showing on hover.
     time: String,
     /// Its attachments, taken by the text.
@@ -359,11 +365,26 @@ fn render_log_row(
 
     let shown = hovered || row.selected || row.confirming_delete;
     let bubbles = style.message_style == MessageStyle::Bubbles;
-    let message = match style.message_style {
-        MessageStyle::Log => log_row(&row, shown, style, window, cx),
-        MessageStyle::Blocks => block_row(&row, shown, style, window, cx),
-        MessageStyle::Bubbles => bubble_row(&row, shown, style, window, cx),
+    let spacing = &style.spacing;
+    let (message, gap) = match style.message_style {
+        MessageStyle::Log => (
+            log_row(&row, shown, style, window, cx),
+            group_gap(&row, spacing.group, spacing.message),
+        ),
+        MessageStyle::Blocks => (
+            block_row(&row, shown, style, window, cx),
+            group_gap(&row, spacing.group * 2., spacing.message),
+        ),
+        MessageStyle::Bubbles => (
+            bubble_row(&row, shown, style, window, cx),
+            group_gap(&row, spacing.group * 2., spacing.bubble),
+        ),
     };
+    let tint = row_tint(
+        style.message_style,
+        style.sender_tint,
+        sender_color(&row, cx),
+    );
     let id = row.message.id;
     v_flex()
         .w_full()
@@ -377,8 +398,11 @@ fn render_log_row(
                     }),
                 )
                 .w_full()
+                // Outside the tint and highlight, so groups stand apart.
+                .mt(gap)
                 .px_4()
                 .py(style.spacing.row)
+                .when_some(tint, |this, tint| this.bg(tint))
                 // Bubbles mark the selected bubble instead.
                 .when(shown && !bubbles, |this| this.bg(surface))
                 .test_support(),
@@ -445,7 +469,6 @@ fn log_row(
     h_flex()
         .items_start()
         .gap_2()
-        .pt(group_gap(row, style.spacing.group, style.spacing.message))
         .children(prefix)
         .children(indent)
         .child(
@@ -498,11 +521,6 @@ fn block_row(
     h_flex()
         .items_start()
         .gap_2()
-        .pt(group_gap(
-            row,
-            style.spacing.group * 2.,
-            style.spacing.message,
-        ))
         .child(
             v_flex()
                 .flex_1()
@@ -579,11 +597,6 @@ fn bubble_row(
         .test_support();
     h_flex()
         .items_start()
-        .pt(group_gap(
-            row,
-            style.spacing.group * 2.,
-            style.spacing.bubble,
-        ))
         .when(outgoing, |row| row.justify_end())
         .child(
             v_flex()
@@ -604,6 +617,12 @@ fn bubble_row(
 /// Space above a message: `group` before a new group, else `message`.
 fn group_gap(row: &Row<'_>, group: Pixels, message: Pixels) -> Pixels {
     if row.leads { group } else { message }
+}
+
+/// Log and blocks rows, if `enabled`: a faint wash of the sender's color,
+/// see-through like the background beneath.
+fn row_tint(style: MessageStyle, enabled: bool, sender: Hsla) -> Option<Hsla> {
+    (enabled && style != MessageStyle::Bubbles).then(|| sender.opacity(ROW_TINT))
 }
 
 fn sender_color(row: &Row<'_>, cx: &App) -> Hsla {
@@ -1039,6 +1058,18 @@ mod tests {
         let light = pill_background(gpui_kit::hsla(0.6, 0.1, 0.95, 1.));
         assert!((light.l - 0.89).abs() < 1e-6);
         assert_eq!((light.h, light.s), (0.6, 0.1));
+    }
+
+    #[test]
+    fn log_and_blocks_rows_are_faintly_tinted_when_enabled() {
+        let nick = gpui_kit::hsla(0.3, 0.6, 0.7, 1.);
+        for style in [MessageStyle::Log, MessageStyle::Blocks] {
+            let tint = row_tint(style, true, nick).unwrap();
+            assert_eq!((tint.h, tint.s, tint.l), (nick.h, nick.s, nick.l));
+            assert!(tint.a > 0. && tint.a <= 0.03);
+            assert_eq!(row_tint(style, false, nick), None);
+        }
+        assert_eq!(row_tint(MessageStyle::Bubbles, true, nick), None);
     }
 
     #[test]

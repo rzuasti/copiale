@@ -108,6 +108,8 @@ Scope, UI design, architecture and work items for the first usable release.
   - **Bubbles**: incoming on the left, ours on the right, with the time and
     glyphs inside; the sender's name heads each group.
   - Avatars, when on, show in the chat list only.
+  - Sender tint (setting, on): log and blocks rows get a barely visible wash
+    of the sender's color.
   - Day separators, system lines, quotes and actions look alike in every
     style; switching keeps the scroll position.
 - Status (`…` pending, `✓` sent, `✓✓` delivered, accent `✓✓` read), edited
@@ -314,6 +316,7 @@ message_style = "log"     # log | blocks | bubbles
 timestamps = "always"     # always | hover | never
 clock = "24h"             # 24h | 12h
 avatars = false
+sender_tint = true        # log, blocks: rows faintly in the sender's color
 
 [composer]
 convert_emoticons = true  # :) becomes 🙂 as you type
