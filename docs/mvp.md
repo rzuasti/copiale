@@ -71,8 +71,8 @@ Scope, UI design, architecture and work items for the first usable release.
 
 - Full size: two panes.
   - Left: chat list with unread markers and relative times, account and
-    settings button at the bottom. Search is hidden until the pointer reaches
-    the sidebar's top edge or `Ctrl/⌘+F`.
+    settings button at the bottom. Search is hidden until the pointer rests at
+    the sidebar's top edge (shown over the list) or `Ctrl/⌘+F`.
   - Right: conversation header, message log, composer.
 - Compact (below 640 px): chat list hidden; the header shows the current
   chat, a count of other chats with unread messages and the connection

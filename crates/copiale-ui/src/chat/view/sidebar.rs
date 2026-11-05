@@ -5,7 +5,6 @@ use std::time::Duration;
 use copiale_core::{ChatState, Command, ConversationSummary, Peer};
 use gpui_kit::base::{Easing, Presence, PresencePhase, Transition};
 use gpui_kit::component::input::{Escape, Input};
-use gpui_kit::component::list::ListItem;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -27,14 +26,23 @@ use super::{
     icon_button,
 };
 
-/// Height of the strip at the sidebar's top whose hover reveals search.
-const SEARCH_STRIP: Pixels = px(12.);
+/// Height of the strip at the sidebar's top where resting reveals search.
+const SEARCH_STRIP: Pixels = px(8.);
+/// How long the pointer rests in the strip before search shows, so passing
+/// through to the first chat doesn't cover it.
+const SEARCH_DWELL: Duration = Duration::from_millis(250);
 /// How long search takes to slide in or out.
 const SEARCH_SLIDE: Duration = Duration::from_millis(260);
 
 const SIDEBAR_WIDTH: Pixels = px(260.);
 /// How long the chat list takes to slide in or out between layouts.
 const SIDEBAR_SLIDE: Duration = Duration::from_millis(220);
+/// Space around the chat rows, on every side.
+const ROW_INSET: Pixels = px(6.);
+/// About concentric with common window corners, less the inset.
+const ROW_RADIUS: Pixels = px(8.);
+/// Width of the open chat's bar.
+const ROW_BAR: Pixels = px(3.);
 
 impl ChatView {
     /// Focuses search; the palette stands in while the chat list is hidden.
@@ -72,16 +80,31 @@ impl ChatView {
         cx.notify();
     }
 
-    /// Reveals search at the sidebar's top; it hides when the pointer leaves
-    /// the sidebar, so rows don't move under the pointer.
+    /// Reveals search over the list once the pointer rests at the sidebar's
+    /// top; it hides when the pointer moves below it.
     fn on_sidebar_mouse_move(
         &mut self,
         event: &MouseMoveEvent,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if event.position.y - self.sidebar_top.get() < SEARCH_STRIP {
-            self.set_search_hovered(true, cx);
+        let y = event.position.y - self.sidebar_top.get();
+        if y < SEARCH_STRIP {
+            if !self.search_hovered && self.search_dwell.is_none() {
+                self.search_dwell = Some(cx.spawn(async move |view, cx| {
+                    cx.background_executor().timer(SEARCH_DWELL).await;
+                    view.update(cx, |view, cx| {
+                        view.search_dwell = None;
+                        view.set_search_hovered(true, cx);
+                    })
+                    .ok();
+                }));
+            }
+        } else {
+            self.search_dwell = None;
+            if y > self.search_height.get() {
+                self.set_search_hovered(false, cx);
+            }
         }
     }
 
@@ -141,24 +164,41 @@ impl ChatView {
             PresencePhase::Exiting => presence.progress > 0.,
             PresencePhase::Entering | PresencePhase::Present => true,
         };
+        let height = self.search_height.clone();
         let search = rendered.then(|| {
-            drawer(
+            div().absolute().top_0().left_0().right_0().child(drawer(
                 "search-drawer",
                 presence.progress,
                 div()
                     .id("search")
+                    .relative()
                     .key_context(SEARCHING)
-                    .px_2()
-                    .pb_2()
+                    .p_2()
+                    .bg(cx.palette().sidebar)
                     .border_b_1()
                     .border_color(cx.palette().border)
                     .on_action(cx.listener(Self::dismiss_search))
                     .on_action(cx.listener(Self::search_previous))
                     .on_action(cx.listener(Self::search_next))
+                    .child(
+                        canvas(
+                            move |bounds, _, _| height.set(bounds.size.height),
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
                     .child(Input::new(&self.inputs().search).small().cleanable(true))
                     .test_support(),
-            )
+            ))
         });
+        // Search lies over the list, unless in use: then the list makes room.
+        let in_use = searching || !self.inputs().search.read(cx).value().is_empty();
+        let room = if in_use && rendered {
+            self.search_height.get() * presence.progress
+        } else {
+            px(0.)
+        };
         let top = self.sidebar_top.clone();
 
         v_flex()
@@ -173,6 +213,7 @@ impl ChatView {
             .on_mouse_move(cx.listener(Self::on_sidebar_mouse_move))
             .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
                 if !hovered {
+                    view.search_dwell = None;
                     view.set_search_hovered(false, cx);
                 }
             }))
@@ -181,19 +222,19 @@ impl ChatView {
                     .absolute()
                     .size_full(),
             )
-            .child(div().flex_none().h(SEARCH_STRIP))
-            .children(search)
             .child(
                 v_flex()
                     .id("conversations")
                     .flex_1()
                     .min_h_0()
-                    .p_1()
+                    .p(ROW_INSET)
+                    .pt(ROW_INSET + room)
                     .overflow_y_scrollbar()
                     .children(rows)
                     .children(empty),
             )
             .child(self.render_status(cx))
+            .children(search)
             .test_support()
             .into_any_element()
     }
@@ -226,30 +267,73 @@ impl ChatView {
                 Peer::Contact(peer) => palette.nick(peer),
                 Peer::Group(group) => palette.nick_for(group.as_bytes()),
             };
-            avatar(&title(summary), color, px(20.), cx)
+            let badge = unread.then(|| {
+                div()
+                    .id("unread")
+                    .absolute()
+                    .top(px(-2.))
+                    .right(px(-2.))
+                    .size(px(8.))
+                    .rounded_full()
+                    .bg(palette.accent)
+                    .border_1()
+                    .border_color(palette.sidebar)
+                    .test_support()
+            });
+            div()
+                .relative()
+                .flex_none()
+                .child(avatar(&title(summary), color, px(20.), cx))
+                .children(badge)
         });
-        ListItem::new(("conversation", id.get() as u64))
-            .selected(selected)
+        // Without avatars, unread shows in a column of its own.
+        let dot = avatar.is_none().then(|| {
+            div()
+                .flex_none()
+                .w(rems(0.75))
+                .text_color(cx.palette().accent)
+                .child(if unread { "●" } else { "" })
+        });
+        let bar = selected.then(|| {
+            div()
+                .absolute()
+                .left_0()
+                .top(px(6.))
+                .bottom(px(6.))
+                .w(ROW_BAR)
+                .rounded_full()
+                .bg(cx.palette().accent)
+        });
+        let hover = cx.theme().tokens.list_hover;
+        div()
+            .id(("conversation", id.get() as u64))
+            .relative()
+            .flex()
+            .items_center()
+            .px_3()
             .py(Spacing::for_density(layout.density).chat)
+            .rounded(ROW_RADIUS)
+            .text_base()
+            .text_color(cx.palette().text)
+            .hover(move |this| this.bg(hover))
             .on_click(cx.listener(move |view, _, window, cx| view.open(id, window, cx)))
+            .children(bar)
             .child(
                 h_flex()
                     .w_full()
                     .gap_2()
                     .font_family(cx.theme().mono_font_family.clone())
-                    .child(
-                        div()
-                            .w(rems(0.75))
-                            .text_color(cx.palette().accent)
-                            .child(if unread { "●" } else { "" }),
-                    )
+                    .children(dot)
                     .children(avatar)
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .when(unread, |this| this.font_weight(gpui_kit::FontWeight::BOLD))
+                            .when(unread || selected, |this| {
+                                this.font_weight(gpui_kit::FontWeight::BOLD)
+                            })
+                            .when(selected, |this| this.text_color(cx.palette().accent))
                             .child(title(summary)),
                     )
                     .child(
@@ -263,6 +347,7 @@ impl ChatView {
                             .child(age),
                     ),
             )
+            .test_support()
             .into_any_element()
     }
 

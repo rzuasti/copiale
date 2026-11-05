@@ -82,8 +82,6 @@ impl ChatView {
         let header = h_flex()
             .px_4()
             .py_2()
-            .border_b_1()
-            .border_color(cx.palette().border)
             .font_family(cx.theme().mono_font_family.clone())
             .child(div().text_color(cx.palette().text_muted).child("# "))
             .child(

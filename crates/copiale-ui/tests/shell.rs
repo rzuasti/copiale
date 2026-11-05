@@ -215,6 +215,14 @@ impl Ui {
             .unwrap()
     }
 
+    fn height(&self, id: impl Into<gpui_kit::ElementId>, cx: &mut TestAppContext) -> Pixels {
+        let id = id.into();
+        cx.update_window(self.window(), |_, window, _| {
+            window.find(id).bounds().size.height
+        })
+        .unwrap()
+    }
+
     fn shows(&self, id: impl Into<gpui_kit::ElementId>, cx: &mut TestAppContext) -> bool {
         let id = id.into();
         cx.update_window(self.window(), |_, window, _| window.try_find(id).is_some())
@@ -954,27 +962,67 @@ fn theme_follows_the_system_appearance(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn search_shows_from_the_sidebar_top_until_the_pointer_leaves(cx: &mut TestAppContext) {
+fn search_shows_after_resting_at_the_sidebar_top_until_the_pointer_moves_below(
+    cx: &mut TestAppContext,
+) {
     let ui = Ui::ready(cx);
     assert!(!ui.shows("search", cx));
 
     ui.point_at("sidebar", point(px(40.), px(30.)), cx);
-    assert!(!ui.shows("search", cx));
-    ui.point_at("sidebar", point(px(40.), px(4.)), cx);
-    assert!(ui.shows("search", cx));
     ui.settle(cx);
-    // Stays while moving down the list.
-    ui.point_at("sidebar", point(px(40.), px(120.)), cx);
-    assert!(ui.shows("search", cx));
+    assert!(!ui.shows("search", cx));
+    // Passing through the top doesn't reveal it.
+    ui.point_at("sidebar", point(px(40.), px(4.)), cx);
+    ui.point_at("sidebar", point(px(40.), px(30.)), cx);
+    ui.settle(cx);
+    assert!(!ui.shows("search", cx));
 
-    let width = cx
+    ui.point_at("sidebar", point(px(40.), px(4.)), cx);
+    ui.settle(cx);
+    assert!(ui.shows("search", cx));
+    // Stays while over it, hides below it.
+    let height = ui.height("search", cx);
+    ui.point_at("sidebar", point(px(40.), height - px(2.)), cx);
+    ui.settle(cx);
+    assert!(ui.shows("search", cx));
+    ui.point_at("sidebar", point(px(40.), height + px(40.)), cx);
+    ui.settle(cx);
+    assert!(!ui.shows("search", cx));
+}
+
+#[gpui_kit::test]
+fn search_lies_over_the_list_until_in_use(cx: &mut TestAppContext) {
+    let ui = Ui::ready(cx);
+    let first = |cx: &mut TestAppContext| ui.top(("conversation", 1u64), cx);
+    let resting = first(cx);
+    assert_eq!(resting - ui.top("sidebar", cx), px(6.));
+
+    ui.point_at("sidebar", point(px(40.), px(4.)), cx);
+    ui.settle(cx);
+    assert!(ui.shows("search", cx));
+    assert_eq!(first(cx), resting);
+
+    ui.press("secondary-f", cx);
+    ui.settle(cx);
+    assert!(first(cx) >= ui.top("search", cx) + ui.height("search", cx));
+}
+
+#[gpui_kit::test]
+fn unread_shows_on_the_avatar(cx: &mut TestAppContext) {
+    let ui = Ui::ready(cx);
+    assert!(!ui.shows("unread", cx));
+    cx.update(|cx| settings::change(Setting::Avatars(true), cx));
+    ui.frame(cx);
+    assert!(ui.shows("unread", cx));
+    let badge = cx
+        .update_window(ui.window(), |_, window, _| window.find("unread").bounds())
+        .unwrap();
+    let row = cx
         .update_window(ui.window(), |_, window, _| {
-            window.find("sidebar").bounds().size.width
+            window.find(("conversation", 1u64)).bounds()
         })
         .unwrap();
-    ui.point_at("sidebar", point(width + px(40.), px(120.)), cx);
-    ui.settle(cx);
-    assert!(!ui.shows("search", cx));
+    assert!(row.contains(&badge.center()));
 }
 
 #[gpui_kit::test]
@@ -989,7 +1037,7 @@ fn search_slides_in(cx: &mut TestAppContext) {
         tops.push(ui.top("search", cx) - ui.top("sidebar", cx));
     }
     assert!(tops[0] < px(0.), "{tops:?}");
-    assert!(*tops.last().unwrap() > px(0.), "{tops:?}");
+    assert_eq!(*tops.last().unwrap(), px(0.), "{tops:?}");
     assert!(tops.windows(2).all(|pair| pair[0] <= pair[1]), "{tops:?}");
 }
 

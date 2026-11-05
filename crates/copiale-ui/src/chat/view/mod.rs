@@ -261,9 +261,13 @@ pub struct ChatView {
     ready_pending: bool,
     /// Focus the composer on the next frame.
     focus_pending: bool,
-    /// The pointer reached the sidebar's top and hasn't left the sidebar.
+    /// The pointer rested at the sidebar's top and hasn't left search.
     search_hovered: bool,
+    /// Reveals search once the pointer rests at the sidebar's top.
+    search_dwell: Option<Task<()>>,
     sidebar_top: Rc<Cell<Pixels>>,
+    /// Search's full height, from its last layout.
+    search_height: Rc<Cell<Pixels>>,
     settings_panel: SettingsPanel,
     settings_scroll: ScrollHandle,
     picker_scroll: ScrollHandle,
@@ -424,7 +428,9 @@ impl ChatView {
             ready_pending: false,
             focus_pending: true,
             search_hovered: false,
+            search_dwell: None,
             sidebar_top: Rc::default(),
+            search_height: Rc::default(),
             settings_panel: SettingsPanel::default(),
             settings_scroll: ScrollHandle::new(),
             picker_scroll: ScrollHandle::new(),
