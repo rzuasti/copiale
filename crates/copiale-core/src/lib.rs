@@ -38,6 +38,7 @@ pub use model::{
     GroupMasterKey, GroupMembers, GroupRef, GroupUpdate, Identity, IdentityKey, IncomingMessage,
     MAX_ATTACHMENT_SIZE, MAX_ATTACHMENTS, Member, Message, MessageBody, MessageChange, MessageId,
     MessagePreview, MessageRef, MessageStatus, NewAttachment, Outgoing, Peer, PhoneNumber, Quote,
-    Quoted, ReceiptKind, RecentEmoji, RemoteAttachment, RequestResponse, SafetyNumber, SentMessage,
-    ServiceId, StoredChat, StoredIdentity, Timestamp, Unsupported, Verification,
+    Quoted, Reacted, Reaction, ReceiptKind, RecentEmoji, RemoteAttachment, RequestResponse,
+    SafetyNumber, SentMessage, ServiceId, StoredChat, StoredIdentity, Timestamp, Unsupported,
+    Verification,
 };

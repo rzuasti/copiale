@@ -19,8 +19,10 @@ Scope, UI design, architecture and work items for the first usable release.
   and `:shortcodes:`, and `:` plus two letters lists matching emoji.
   `Ctrl+E` or the composer's `:)` opens a searchable picker by category,
   recently used first (kept in the database).
-- Non-text content (stickers, reactions, calls): muted placeholder line,
+- Non-text content (stickers, calls): muted placeholder line,
   e.g. `[sticker] open on your phone`, above any caption.
+- Reactions (after the MVP, #118): shown on the message they react to,
+  received and sent.
 - Received attachments (after the MVP, #87): images and GIFs drawn above
   the caption, albums as a grid of up to four; videos as their first
   frame once downloaded, before that their blurred
@@ -48,6 +50,7 @@ Scope, UI design, architecture and work items for the first usable release.
 ### Out
 
 - Sending attachments, reactions, stickers, calls, voice notes.
+  Attachments (#91) and reactions (#118) came after the MVP.
 - Message history transfer: chats start empty at link time.
 - Group management. New groups (name and members) can be created.
 - Base16 import, accent override.
@@ -117,6 +120,15 @@ Scope, UI design, architecture and work items for the first usable release.
 - Edits replace the text and add a muted `edited`; remote deletes leave a
   muted `this message was deleted`. "Delete for me" on another device removes
   the message, or the whole chat, here too.
+- Reactions (#118), one per person per message, a new one replacing it:
+  - Log and Blocks: a muted line under the message, indented to its
+    text: `👍 2  ❤`. Bubbles: a pill overlapping the bubble's bottom
+    edge, on the sender's side.
+  - Emoji with their count (none at 1), most reacted first, ties by who
+    reacted first; at most 6, then `+N`. The own reaction in accent.
+  - Hovering an emoji lists who reacted (`bob, you`); a selected message
+    shows names in place of counts: `👍 bob, you  ❤ carol`.
+  - Never a line of their own; they don't change the chat list.
 - Disappearing messages show the time left, e.g. `◷ 4m`, or the whole timer
   (`◷ 1w`) until the countdown starts: when an incoming message is read,
   here or on another device, and when an outgoing one is sent. Timer
@@ -155,8 +167,12 @@ Scope, UI design, architecture and work items for the first usable release.
 - `↑` in an empty composer edits the last own message.
 - `Shift+↑` in an empty composer selects the last message; `↑`/`↓` move,
   `r` replies, `e` edits (own), `Del` deletes, `Enter` views its pictures
-  (else downloads its attachments), `s` saves its attachments, `Esc`
-  returns to the composer.
+  (else downloads its attachments), `s` saves its attachments, `+` reacts,
+  `1`–`6` react with the quick row's emoji, `Esc` returns to the composer.
+- Reacting opens a quick row under the message: the phone's six reaction
+  emoji (Signal's `❤ 👍 👎 😂 😮 😢` until known) and `…` for the emoji
+  picker. Picking your current emoji removes it; clicking an emoji under a
+  message adds or removes yours.
 - The picture viewer covers the window: `←`/`→` move through the message's
   pictures and videos, `s` saves, `Esc` or a click outside closes. A video
   plays at once: `Space` (or a click on it) pauses, `←`/`→` move 5 s,
@@ -165,7 +181,7 @@ Scope, UI design, architecture and work items for the first usable release.
   anything else downloads or saves it.
 - Saving asks where: a file name for one attachment, a folder for several
   (numbered rather than replacing files), starting in Downloads.
-- Hovering a message shows `reply · edit · download · save · delete` on a
+- Hovering a message shows `react · reply · edit · download · save · delete` on a
   line under it (download and save when it has attachments to); delete
   asks `for everyone · for me · cancel` there. Actions use the theme's
   `action` color, kept for things to click; labels like `edited` stay muted. Edits and deletes for everyone only for
@@ -236,8 +252,10 @@ Scope, UI design, architecture and work items for the first usable release.
   live.
 - One per chat, updated as messages arrive ("3 new messages"), closed once
   the chat is read or the message is deleted or disappears.
-- None for the chat open in the focused window, for reactions and system
-  lines, or for messages already read.
+- None for the chat open in the focused window, for system lines, or for
+  messages already read. Reactions notify only on own messages ("alice
+  reacted 👍 to your message"; `name` leaves out the emoji), and don't
+  count as unread.
 - Messages queued while offline notify once, after the queue drains:
   "5 new messages in 2 chats".
 - Bodies are escaped: freedesktop servers may read them as markup.

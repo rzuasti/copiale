@@ -41,7 +41,6 @@ pub fn placeholders(content: &Content) -> Vec<String> {
                 .unwrap_or_default();
             vec![format!("[sticker] {emoji}{ON_PHONE}")]
         }
-        Content::Reaction { emoji } => vec![format!("[reaction] {emoji}")],
         Content::Call { video } => {
             let kind = if *video { "video" } else { "voice" };
             vec![format!("[call] {kind} call · answer on your phone")]
@@ -305,12 +304,6 @@ mod tests {
             (
                 Content::Sticker { emoji: None },
                 "[sticker] open on your phone",
-            ),
-            (
-                Content::Reaction {
-                    emoji: "👍".into()
-                },
-                "[reaction] 👍",
             ),
             (
                 Content::Call { video: true },

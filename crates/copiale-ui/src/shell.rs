@@ -167,7 +167,7 @@ impl Shell {
     }
 
     pub fn notification_clicked(&mut self, key: NoticeKey, cx: &mut Context<Self>) {
-        if let (NoticeKey::Chat(id), Some(chat)) = (key, &self.chat) {
+        if let (NoticeKey::Chat(id) | NoticeKey::Reactions(id), Some(chat)) = (key, &self.chat) {
             chat.update(cx, |chat, cx| chat.open_later(id, cx));
         }
         // Deferred: showing may open a window, which renders this.

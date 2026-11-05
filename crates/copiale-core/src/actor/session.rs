@@ -29,15 +29,15 @@ use crate::backend::{
 use crate::clock::Clock;
 use crate::model::{
     Account, AccountSettings, Attachment, AttachmentId, AttachmentState, BlockedList, Change,
-    ChatRef, ChatState, Content, ConversationId, Destination, FileContents, GroupId,
+    ChatRef, ChatState, Content, ConversationId, Destination, Direction, FileContents, GroupId,
     GroupMasterKey, GroupRef, GroupUpdate, Identity, IdentityKey, IncomingMessage, MAX_ATTACHMENTS,
     Message, MessageBody, MessageChange, MessageId, MessageRef, MessageStatus, NewAttachment,
-    Outgoing, Peer, Quote, ReceiptKind, RecentEmoji, RemoteAttachment, RequestResponse,
-    SentMessage, ServiceId, Timestamp, Verification,
+    Outgoing, Peer, Quote, Reacted, Reaction, ReceiptKind, RecentEmoji, RemoteAttachment,
+    RequestResponse, SentMessage, ServiceId, Timestamp, Verification,
 };
 use crate::outgoing;
 use crate::storage::{Database, Removed, StorageError, StoredFile};
-use crate::text::{group_title, save_name};
+use crate::text::{group_title, is_reaction, save_name};
 
 /// Why serving the account ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,6 +66,8 @@ struct Session<'a, B> {
     backend: B,
     device_name: Option<String>,
     settings: AccountSettings,
+    /// The phone's quick reactions; empty for the defaults.
+    reaction_emoji: Vec<String>,
     outbox: Outbox,
     downloads: Downloads,
     uploads: Uploads,
@@ -136,6 +138,7 @@ impl<'a, B: SignalBackend> Session<'a, B> {
         Self {
             device_name: backend.device_name(),
             settings: AccountSettings::default(),
+            reaction_emoji: Vec::new(),
             outbox: Outbox::new(options.send_timeout),
             downloads: Downloads::new(db.files()),
             uploads: Uploads::new(db.files()),
@@ -201,6 +204,15 @@ impl<'a, B: SignalBackend> Session<'a, B> {
             Ok(count) => tracing::info!(count, "edits and deletes for unknown messages dropped"),
             Err(error) => self.database_error(error),
         }
+        match self
+            .db
+            .expire_pending_reactions(Timestamp::from_millis(day_ago))
+            .await
+        {
+            Ok(0) => {}
+            Ok(count) => tracing::info!(count, "reactions to unknown messages dropped"),
+            Err(error) => self.database_error(error),
+        }
         self.forget_sends().await;
         match self.db.check_files().await {
             Ok(interrupted) => {
@@ -233,6 +245,12 @@ impl<'a, B: SignalBackend> Session<'a, B> {
         }
         // Before Storage Service was read, the phone's list is all there is.
         self.blocked_wanted = linked_now || self.storage_version.is_none();
+        match self.db.reaction_emoji().await {
+            Ok(Some(emoji)) => self.reaction_emoji = emoji,
+            // Read in full: earlier reads skipped them.
+            Ok(None) => self.storage_version = None,
+            Err(error) => self.database_error(error),
+        }
         match self.db.groups_unchecked().await {
             Ok(keys) => self.ends_unchecked = keys,
             Err(error) => self.database_error(error),
@@ -347,6 +365,7 @@ impl<'a, B: SignalBackend> Session<'a, B> {
         self.emit(Event::Account(Account {
             device_name: self.device_name.clone(),
             settings: self.settings,
+            reaction_emoji: self.reaction_emoji.clone(),
         }));
     }
 
@@ -365,6 +384,7 @@ impl<'a, B: SignalBackend> Session<'a, B> {
             Some(Command::RetrySend(id)) => self.retry_send(id).await,
             Some(Command::Edit { id, body }) => self.edit(id, body).await,
             Some(Command::Delete { id, everyone }) => self.delete(id, everyone).await,
+            Some(Command::React { id, emoji }) => self.react(id, emoji).await,
             Some(Command::Download(id)) => self.download(id).await,
             Some(Command::LoadAttachment(id)) => self.load_attachment(id).await,
             Some(Command::LoadPreview(id)) => self.load_preview(id).await,
@@ -412,6 +432,7 @@ impl<'a, B: SignalBackend> Session<'a, B> {
             Incoming::Message(message) => self.message_received(message).await,
             Incoming::Sent(message) => self.sent_elsewhere(message).await,
             Incoming::Change(change) => self.change_received(change).await,
+            Incoming::Reaction(reacted) => self.reaction_received(reacted).await,
             Incoming::DeletedForMe {
                 messages,
                 conversations,
@@ -980,6 +1001,67 @@ impl<'a, B: SignalBackend> Session<'a, B> {
         );
     }
 
+    /// Sets or takes back our reaction here, then for everyone.
+    async fn react(&mut self, id: MessageId, emoji: Option<String>) {
+        if emoji.as_deref().is_some_and(|emoji| !is_reaction(emoji)) {
+            return;
+        }
+        let message = match self.db.message(id).await {
+            Ok(Some(message)) if message.content.takes_reactions() => message,
+            Ok(_) => return,
+            Err(error) => return self.database_error(error),
+        };
+        let current = message
+            .reactions
+            .iter()
+            .find(|reaction| reaction.author.is_none())
+            .map(|reaction| reaction.emoji.clone());
+        let (emoji, remove) = match (emoji, current) {
+            (Some(emoji), current) if current.as_ref() != Some(&emoji) => (emoji, false),
+            (None, Some(current)) => (current, true),
+            _ => return,
+        };
+        let conversation = message.conversation;
+        if !matches!(
+            self.chat_state(conversation).await,
+            Some((_, ChatState::Accepted))
+        ) || self.group_is_ended(conversation).await
+        {
+            tracing::debug!(message = id.get(), "no reactions here");
+            return;
+        }
+        let destination = match self.db.destination(conversation).await {
+            Ok(Some(destination)) => destination,
+            Ok(None) => return,
+            Err(error) => return self.database_error(error),
+        };
+        let at = self.now();
+        let reacted = Reacted {
+            destination,
+            author: None,
+            target_author: message.sender,
+            target: message.sent_at,
+            emoji: (!remove).then(|| emoji.clone()),
+            sent_at: at,
+        };
+        match self.db.apply_reaction(&reacted, at).await {
+            Ok(Some(message)) => self.emit(Event::MessageUpdated(message)),
+            Ok(None) => return,
+            Err(error) => return self.database_error(error),
+        }
+        if self.awaits_confirmation(conversation).await {
+            return self.change_refused(id);
+        }
+        let outgoing = Outgoing::Reaction {
+            author: message.sender,
+            target: message.sent_at,
+            emoji,
+            remove,
+        };
+        self.outbox
+            .push(id, destination, outgoing, at, &mut self.backend);
+    }
+
     async fn open_conversation(&self, peer: ServiceId) {
         match self.db.open_conversation(&Destination::Contact(peer)).await {
             Ok(conversation) => self.send_conversation(conversation).await,
@@ -1344,6 +1426,52 @@ impl<'a, B: SignalBackend> Session<'a, B> {
             }
             Ok(None) => tracing::debug!("change kept or ignored"),
             Err(error) => self.database_error(error),
+        }
+    }
+
+    /// Someone's reaction, or ours from another device.
+    async fn reaction_received(&mut self, mut reacted: Reacted) {
+        let me = self.backend.own_id();
+        if reacted.target_author == Some(me) {
+            reacted.target_author = None;
+        }
+        if reacted.author == Some(me) {
+            reacted.author = None;
+        }
+        let group = match reacted.destination {
+            Destination::Group(group) => Some(group),
+            Destination::Contact(_) => None,
+        };
+        if self
+            .blocked(reacted.author, group.map(|group| group.key.id()))
+            .await
+        {
+            return;
+        }
+        if let Some(group) = group
+            && !self.in_group(group, reacted.author).await
+        {
+            return;
+        }
+        let message = match self.db.apply_reaction(&reacted, self.now()).await {
+            Ok(Some(message)) => message,
+            Ok(None) => return tracing::debug!("reaction kept or ignored"),
+            Err(error) => return self.database_error(error),
+        };
+        let (conversation, id, direction) = (message.conversation, message.id, message.direction);
+        self.emit(Event::MessageUpdated(message));
+        if let (Some(author), Some(emoji), Direction::Outgoing) =
+            (reacted.author, reacted.emoji, direction)
+        {
+            self.emit(Event::Reacted {
+                conversation,
+                id,
+                reaction: Reaction {
+                    author: Some(author),
+                    emoji,
+                    sent_at: reacted.sent_at,
+                },
+            });
         }
     }
 
@@ -1744,6 +1872,8 @@ impl<'a, B: SignalBackend> Session<'a, B> {
             {
                 Ok((changed, verified)) => {
                     self.storage_version = Some(stored.version);
+                    let emoji = stored.reaction_emoji.unwrap_or_default();
+                    self.reactions_read(&emoji).await;
                     tracing::info!(
                         version = stored.version,
                         chats = stored.chats.len(),
@@ -1766,6 +1896,21 @@ impl<'a, B: SignalBackend> Session<'a, B> {
         }
         if std::mem::take(&mut self.storage_wanted) {
             self.read_storage();
+        }
+    }
+
+    /// Keeps the phone's quick reactions; the UI learns of a change.
+    async fn reactions_read(&mut self, emoji: &[String]) {
+        if let Err(error) = self.db.set_reaction_emoji(emoji).await {
+            return self.database_error(error);
+        }
+        match self.db.reaction_emoji().await {
+            Ok(Some(emoji)) if emoji != self.reaction_emoji => {
+                self.reaction_emoji = emoji;
+                self.send_account();
+            }
+            Ok(_) => {}
+            Err(error) => self.database_error(error),
         }
     }
 

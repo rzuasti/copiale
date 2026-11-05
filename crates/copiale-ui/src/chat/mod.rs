@@ -11,6 +11,7 @@ mod new_chat;
 mod new_group;
 mod notices;
 mod palette;
+mod reactions;
 mod settings_panel;
 mod text;
 mod time;
@@ -27,6 +28,7 @@ pub use new_chat::{Candidate, MAX_CANDIDATES};
 pub use new_group::{GroupStep, NewGroup};
 pub use notices::{Notice, NoticeAction, NoticeKey, Notices};
 pub use palette::{Entry, MAX_CHATS, PaletteAction};
+pub use reactions::{DEFAULT_REACTIONS, MAX_SHOWN, ReactionChip};
 pub use settings_panel::{
     Activation, FIELDS, Field, FontRole, MAX_FONTS, PickerEntry, Picking, Section, SettingPicker,
     SettingsPanel, Value,

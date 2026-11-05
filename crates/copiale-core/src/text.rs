@@ -156,6 +156,27 @@ fn extension(content_type: &str) -> &'static str {
     }
 }
 
+/// Longest reaction emoji, in bytes; tag flags take 28.
+pub const MAX_REACTION_BYTES: usize = 64;
+
+/// Whether `emoji` can be a reaction: one grapheme, not text (a symbol, or
+/// a keycap), without hidden characters but joiners and variation
+/// selectors.
+pub fn is_reaction(emoji: &str) -> bool {
+    let mut graphemes = emoji.graphemes(true);
+    let (Some(_), None) = (graphemes.next(), graphemes.next()) else {
+        return false;
+    };
+    let Some(first) = emoji.chars().next() else {
+        return false;
+    };
+    let symbol = first >= '\u{a9}' && !first.is_alphanumeric() && !first.is_whitespace();
+    let keycap = emoji.contains('\u{20e3}');
+    emoji.len() <= MAX_REACTION_BYTES
+        && (symbol || keycap)
+        && !emoji.chars().any(|c| hidden(c) && !joins(c))
+}
+
 fn clip(text: &str, max: usize) -> Cow<'_, str> {
     if text.len() <= max {
         return Cow::Borrowed(text);
@@ -167,6 +188,28 @@ fn clip(text: &str, max: usize) -> Cow<'_, str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reactions_are_one_emoji() {
+        for emoji in ["👍", "❤️", "👩‍👩‍👧", "🏳️‍🌈", "🇺🇸", "1️⃣", "©️", "🏴󠁧󠁢󠁳󠁣󠁴󠁿"]
+        {
+            assert!(is_reaction(emoji), "{emoji}");
+        }
+        for text in [
+            "",
+            "a",
+            "1",
+            "👍👍",
+            "ok",
+            " ",
+            "é",
+            "👍\u{202e}",
+            "\u{200b}",
+            "-",
+        ] {
+            assert!(!is_reaction(text), "{text:?}");
+        }
+    }
 
     #[test]
     fn group_titles_are_cleaned_and_bounded_in_graphemes() {

@@ -163,9 +163,6 @@ pub enum Content {
     Sticker {
         emoji: Option<String>,
     },
-    Reaction {
-        emoji: String,
-    },
     /// An incoming call, to answer on the phone.
     Call {
         video: bool,
@@ -215,10 +212,15 @@ impl Content {
         )
     }
 
-    /// Arrives read: system lines, reactions and placeholders for what
-    /// couldn't be decrypted don't need attention.
+    /// Arrives read: system lines and placeholders for what couldn't be
+    /// decrypted don't need attention.
     pub fn is_quiet(&self) -> bool {
-        self.is_system() || matches!(self, Self::Reaction { .. } | Self::Undecryptable)
+        self.is_system() || matches!(self, Self::Undecryptable)
+    }
+
+    /// Takes reactions: messages from someone, not deleted.
+    pub fn takes_reactions(&self) -> bool {
+        !self.is_system() && !matches!(self, Self::Deleted | Self::UndecryptableSync)
     }
 }
 
@@ -236,7 +238,6 @@ impl fmt::Debug for Content {
                 .field("quote", quote)
                 .finish(),
             Self::Sticker { .. } => f.write_str("Sticker"),
-            Self::Reaction { .. } => f.write_str("Reaction"),
             Self::Call { video } => f.debug_struct("Call").field("video", video).finish(),
             Self::Unsupported(kind) => f.debug_tuple("Unsupported").field(kind).finish(),
             Self::GroupChanged(updates) => {
@@ -316,6 +317,63 @@ pub enum Outgoing {
     },
     /// Deletes our message sent at `target` for everyone.
     Delete { target: Timestamp },
+    /// Reacts to the message `author` (`None` for ours) sent at `target`,
+    /// or with `remove`, takes back the reaction `emoji`.
+    Reaction {
+        author: Option<ServiceId>,
+        target: Timestamp,
+        emoji: String,
+        remove: bool,
+    },
+}
+
+/// Someone's reaction to a message, as it arrives. `Debug` hides the
+/// emoji.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Reacted {
+    /// The conversation it's in.
+    pub destination: Destination,
+    /// Who reacted; `None` for this account.
+    pub author: Option<ServiceId>,
+    /// The message's author; `None` for this account.
+    pub target_author: Option<ServiceId>,
+    /// The message's sent time.
+    pub target: Timestamp,
+    /// `None` takes their reaction back.
+    pub emoji: Option<String>,
+    /// When the reaction was sent; a later one replaces it.
+    pub sent_at: Timestamp,
+}
+
+impl fmt::Debug for Reacted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Reacted")
+            .field("destination", &self.destination)
+            .field("author", &self.author)
+            .field("target_author", &self.target_author)
+            .field("target", &self.target)
+            .field("removed", &self.emoji.is_none())
+            .field("sent_at", &self.sent_at)
+            .finish()
+    }
+}
+
+/// A stored message's reaction: one per person. `Debug` hides the emoji.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Reaction {
+    /// `None` for this account.
+    pub author: Option<ServiceId>,
+    pub emoji: String,
+    pub sent_at: Timestamp,
+}
+
+impl fmt::Debug for Reaction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Reaction")
+            .field("author", &self.author)
+            .field("sent_at", &self.sent_at)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A change to an earlier message by its author.
@@ -916,6 +974,9 @@ pub struct Account {
     /// This device's name, as the phone lists it.
     pub device_name: Option<String>,
     pub settings: AccountSettings,
+    /// The quick reactions, as the phone has them; empty for Signal's
+    /// defaults.
+    pub reaction_emoji: Vec<String>,
 }
 
 /// Which receipt an account sent for messages of ours.
@@ -945,6 +1006,8 @@ pub struct Message {
     pub status: Option<MessageStatus>,
     /// Set if the message disappears.
     pub expiry: Option<Expiry>,
+    /// One per person, oldest first.
+    pub reactions: Vec<Reaction>,
 }
 
 impl Message {
@@ -1130,6 +1193,25 @@ mod tests {
             SafetyNumber::new("012345678901").blocks(),
             ["01234", "56789", "01"]
         );
+    }
+
+    #[test]
+    fn reactions_debug_hides_the_emoji() {
+        let reaction = Reaction {
+            author: None,
+            emoji: "🦀".into(),
+            sent_at: Timestamp::from_millis(1),
+        };
+        assert!(!format!("{reaction:?}").contains('🦀'));
+        let reacted = Reacted {
+            destination: Destination::Contact(ServiceId::new(Uuid::from_u128(1))),
+            author: None,
+            target_author: None,
+            target: Timestamp::from_millis(1),
+            emoji: Some("🦀".into()),
+            sent_at: Timestamp::from_millis(2),
+        };
+        assert!(!format!("{reacted:?}").contains('🦀'));
     }
 
     #[test]

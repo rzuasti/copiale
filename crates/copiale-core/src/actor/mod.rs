@@ -23,7 +23,7 @@ use crate::backend::{BackendError, Linker};
 use crate::clock::{Clock, SystemClock};
 use crate::model::{
     Account, AttachmentId, Contact, ConversationId, ConversationSummary, FileContents, Identity,
-    Message, MessageBody, MessageId, NewAttachment, RecentEmoji, ServiceId,
+    Message, MessageBody, MessageId, NewAttachment, Reaction, RecentEmoji, ServiceId,
 };
 use crate::storage::{Passphrase, SecretStore, Storage};
 use crate::video::VideoHelper;
@@ -73,6 +73,15 @@ pub enum Command {
     /// sending it ([`Event::MessageUpdated`]), or any just for this account
     /// and its other devices ([`Event::MessageRemoved`]).
     Delete { id: MessageId, everyone: bool },
+    /// Sets this account's reaction to a message, replacing any other, or
+    /// with `None` takes it back: [`Event::MessageUpdated`] at once, then
+    /// sent in the background, or [`Event::ChangeFailed`]. Not in message
+    /// requests, blocked chats or ended groups; `emoji` must be one
+    /// ([`is_reaction`](crate::text::is_reaction)).
+    React {
+        id: MessageId,
+        emoji: Option<String>,
+    },
     /// Downloads an attachment that's on Signal's servers, or failed to
     /// download: [`Event::MessageUpdated`] as it starts and as it ends.
     Download(AttachmentId),
@@ -225,6 +234,13 @@ pub enum Event {
     DatabaseError(String),
     /// A stored message changed, e.g. its status.
     MessageUpdated(Message),
+    /// Someone reacted to our message `id`, after
+    /// [`Event::MessageUpdated`]; to notify of.
+    Reacted {
+        conversation: ConversationId,
+        id: MessageId,
+        reaction: Reaction,
+    },
     /// A video's first frame as a PNG; `None` if there's none. Answers
     /// [`Command::LoadPreview`].
     PreviewLoaded {

@@ -295,6 +295,27 @@ impl SignalBackend for PresageBackend {
                     ..Default::default()
                 }
                 .into(),
+                Outgoing::Reaction {
+                    author,
+                    target,
+                    emoji,
+                    remove,
+                } => DataMessage {
+                    reaction: Some(data_message::Reaction {
+                        emoji: Some(emoji),
+                        remove: Some(remove),
+                        target_author_aci_binary: Some(
+                            Aci::from(author.map_or(me, |author| author.uuid()))
+                                .service_id_binary(),
+                        ),
+                        target_sent_timestamp: Some(target.as_millis()),
+                        ..Default::default()
+                    }),
+                    timestamp: Some(at),
+                    group_v2: group_v2.clone(),
+                    ..Default::default()
+                }
+                .into(),
             };
             let sent = match destination {
                 Destination::Contact(recipient) => {
@@ -814,7 +835,9 @@ impl SignalBackend for PresageBackend {
                 .filter(|id| {
                     matches!(
                         id.r#type(),
-                        identifier::Type::Contact | identifier::Type::Groupv2
+                        identifier::Type::Contact
+                            | identifier::Type::Groupv2
+                            | identifier::Type::Account
                     )
                 })
                 .map(|id| id.raw.clone())
@@ -832,6 +855,9 @@ impl SignalBackend for PresageBackend {
                 for record in &records {
                     stored.chats.extend(stored_chat(record));
                     stored.identities.extend(stored_identity(record));
+                    if let Some(emoji) = stored_reactions(record) {
+                        stored.reaction_emoji = Some(emoji);
+                    }
                 }
             }
             Ok(Some(stored))
@@ -1031,6 +1057,14 @@ fn stored_chat(record: &StorageRecord) -> Option<StoredChat> {
     }
 }
 
+/// The account record's quick reactions; `None` for other records.
+fn stored_reactions(record: &StorageRecord) -> Option<Vec<String>> {
+    match record.record.as_ref()? {
+        storage_record::Record::Account(account) => Some(account.preferred_reaction_emoji.clone()),
+        _ => None,
+    }
+}
+
 /// A contact record's verification, if it has a key and isn't the phone's
 /// mark of a verified key that changed (as with [`Incoming::Verified`]).
 fn stored_identity(record: &StorageRecord) -> Option<StoredIdentity> {
@@ -1218,8 +1252,16 @@ mod tests {
                 blocked: true,
             })
         );
-        let account = record(storage_record::Record::Account(AccountRecord::default()));
+        let account = record(storage_record::Record::Account(AccountRecord {
+            preferred_reaction_emoji: vec!["🔥".into(), "👍".into()],
+            ..Default::default()
+        }));
         assert_eq!(stored_chat(&account), None);
+        assert_eq!(
+            stored_reactions(&account),
+            Some(vec!["🔥".into(), "👍".into()])
+        );
+        assert_eq!(stored_reactions(&group), None);
         assert_eq!(stored_chat(&StorageRecord { record: None }), None);
     }
 

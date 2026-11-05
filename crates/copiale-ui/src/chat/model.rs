@@ -19,6 +19,7 @@ use super::media::{self, downloadable, saveable, viewable};
 use super::new_chat::{Candidate, candidates};
 use super::new_group::{GroupStep, NewGroup};
 use super::palette::{self, Entry, PaletteAction};
+use super::reactions::{self, ReactionChip};
 use super::text::{isolate, link_target, visible};
 use super::time::{LocalClock, countdown, countdown_changes_in};
 
@@ -100,11 +101,16 @@ pub struct Row<'a> {
     pub confirming_delete: bool,
     /// An edit or delete of it didn't reach everyone.
     pub change_failed: bool,
+    /// Its reactions, most first.
+    pub reactions: Vec<ReactionChip>,
+    /// The quick reactions show under it.
+    pub reacting: bool,
 }
 
 /// What can be done to a message; deleting for this account always can.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Actions {
+    pub react: bool,
     pub reply: bool,
     pub edit: bool,
     pub delete_for_everyone: bool,
@@ -243,6 +249,8 @@ pub struct Chat {
     videos_play: bool,
     /// The last staged file's ID.
     next_staged: u64,
+    /// The phone's quick reactions; empty for Signal's.
+    reaction_emoji: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -273,6 +281,8 @@ struct Log {
     selected: Option<MessageId>,
     /// Asking how to delete it.
     confirming: Option<MessageId>,
+    /// Showing the quick reactions under it.
+    reacting: Option<MessageId>,
     change_failed: HashSet<MessageId>,
     /// Files to send with the next message.
     staged: Vec<Staged>,
@@ -298,6 +308,9 @@ impl Log {
         }
         if self.confirming == Some(id) {
             self.confirming = None;
+        }
+        if self.reacting == Some(id) {
+            self.reacting = None;
         }
     }
 
@@ -354,6 +367,7 @@ impl Chat {
             viewer: None,
             videos_play: false,
             next_staged: 0,
+            reaction_emoji: Vec::new(),
         }
     }
 
@@ -553,6 +567,8 @@ impl Chat {
             selected: log.selected == Some(message.id),
             confirming_delete: log.confirming == Some(message.id),
             change_failed: log.change_failed.contains(&message.id),
+            reactions: reactions::chips(&message.reactions, |author| self.author_name(author)),
+            reacting: log.reacting == Some(message.id),
         })
     }
 
@@ -603,6 +619,7 @@ impl Chat {
                     self.requested_open = Some(summary.id);
                 }
             }
+            Event::Account(account) => self.reaction_emoji.clone_from(&account.reaction_emoji),
             Event::Contacts(contacts) => {
                 self.contacts = contacts.clone();
                 if matches!(self.overlay, Some(Overlay::NewChat | Overlay::NewGroup)) {
@@ -1327,6 +1344,7 @@ impl Chat {
             compose_ended: None,
             selected: None,
             confirming: None,
+            reacting: None,
             change_failed: HashSet::new(),
             staged: Vec::new(),
         });
@@ -1534,7 +1552,15 @@ impl Chat {
             &message.content,
             Content::Text { attachments, .. } if attachments.is_empty()
         );
+        let unsent = matches!(
+            message.status,
+            Some(MessageStatus::Pending | MessageStatus::Failed)
+        );
+        let reactable = self
+            .summary(message.conversation)
+            .is_some_and(|summary| summary.state == ChatState::Accepted && !summary.ended);
         Actions {
+            react: shown && !unsent && reactable,
             save: !saveable(&message.content).is_empty(),
             download: !downloadable(&message.content).is_empty(),
             reply: shown,
@@ -1621,7 +1647,10 @@ impl Chat {
         let Some(log) = self.open.as_mut() else {
             return false;
         };
-        if log.confirming.take().is_some() || log.selected.take().is_some() {
+        if log.reacting.take().is_some()
+            || log.confirming.take().is_some()
+            || log.selected.take().is_some()
+        {
             return true;
         }
         log.compose_ended.take().is_some() | (std::mem::take(&mut log.compose) != Compose::New)
@@ -1663,6 +1692,69 @@ impl Chat {
 
     pub fn selected(&self) -> Option<MessageId> {
         self.open.as_ref()?.selected
+    }
+
+    /// The quick reactions: the phone's, or Signal's.
+    pub fn quick_reactions(&self) -> Vec<String> {
+        reactions::quick(&self.reaction_emoji)
+    }
+
+    /// The message showing the quick reactions.
+    pub fn reacting(&self) -> Option<MessageId> {
+        self.open.as_ref()?.reacting
+    }
+
+    /// Shows the quick reactions under a message, or hides them; `false` if
+    /// it takes none.
+    pub fn toggle_reacting(&mut self, message: MessageId) -> bool {
+        let Some(open) = self.open_id() else {
+            return false;
+        };
+        let can = self
+            .message(open, message)
+            .is_some_and(|m| self.actions(m).react);
+        let Some(log) = self.open.as_mut().filter(|_| can) else {
+            return false;
+        };
+        log.reacting = match log.reacting {
+            Some(shown) if shown == message => None,
+            _ => Some(message),
+        };
+        log.confirming = None;
+        true
+    }
+
+    /// Reacts to a message with `emoji`, or takes back our reaction if it's
+    /// that one; the quick reactions close.
+    pub fn react(&mut self, message: MessageId, emoji: &str) -> Option<Command> {
+        let open = self.open_id()?;
+        let found = self
+            .message(open, message)
+            .filter(|m| self.actions(m).react)?;
+        let ours = found
+            .reactions
+            .iter()
+            .find(|reaction| reaction.author.is_none());
+        let emoji = match ours {
+            Some(ours) if ours.emoji == emoji => None,
+            _ => Some(emoji.to_owned()),
+        };
+        if let Some(log) = self.open.as_mut() {
+            log.reacting = None;
+        }
+        Some(Command::React { id: message, emoji })
+    }
+
+    /// Reacts with quick reaction `ix`, from 0, to the selected message.
+    pub fn react_quick(&mut self, ix: usize) -> Option<Command> {
+        let emoji = self.quick_reactions().into_iter().nth(ix)?;
+        let message = self.selected()?;
+        self.react(message, &emoji)
+    }
+
+    /// A conversation by ID, listed or not.
+    pub fn summary(&self, id: ConversationId) -> Option<&ConversationSummary> {
+        self.conversations.iter().find(|summary| summary.id == id)
     }
 
     /// Whether a delete question is open.
@@ -1898,6 +1990,7 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
+    use crate::chat::reactions::DEFAULT_REACTIONS;
 
     /// 2026-10-13 14:05 at UTC+2.
     const NOW: u64 = 1_791_893_100_000;
@@ -1946,6 +2039,7 @@ mod tests {
             read: outgoing,
             status: outgoing.then_some(MessageStatus::Sent),
             expiry: None,
+            reactions: Vec::new(),
         }
     }
 
@@ -2786,6 +2880,121 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    fn reacted(author: Option<u128>, emoji: &str) -> copiale_core::Reaction {
+        copiale_core::Reaction {
+            author: author.map(peer),
+            emoji: emoji.into(),
+            sent_at: Timestamp::from_millis(NOW),
+        }
+    }
+
+    fn react_command(command: Option<Command>) -> Option<(i64, Option<String>)> {
+        match command? {
+            Command::React { id, emoji } => Some((id.get(), emoji)),
+            other => panic!("expected a reaction, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn rows_summarize_reactions() {
+        let message = Message {
+            reactions: vec![reacted(Some(1), "👍"), reacted(None, "👍")],
+            ..incoming(1, NOW - MINUTE)
+        };
+        let chat = opened(vec![message]);
+        let row = chat.row(0).unwrap();
+        let labels: Vec<_> = row.reactions.iter().map(|chip| chip.label(false)).collect();
+        assert_eq!(labels, ["👍 2"]);
+        assert!(row.reactions[0].mine);
+        assert_eq!(row.reactions[0].names, ["Alice", "you"]);
+    }
+
+    #[test]
+    fn reacting_sets_replaces_and_takes_back_ours() {
+        let mut chat = opened(vec![incoming(1, NOW - MINUTE)]);
+        let id = MessageId::new(1);
+        assert!(chat.row(0).unwrap().actions.react);
+
+        assert!(chat.toggle_reacting(id));
+        assert!(chat.row(0).unwrap().reacting);
+        assert_eq!(
+            react_command(chat.react(id, "👍")),
+            Some((1, Some("👍".into())))
+        );
+        assert_eq!(chat.reacting(), None, "picking closes the quick row");
+
+        let ours = Message {
+            reactions: vec![reacted(None, "👍")],
+            ..incoming(1, NOW - MINUTE)
+        };
+        chat.apply(&Event::MessageUpdated(ours), true);
+        assert_eq!(react_command(chat.react(id, "👍")), Some((1, None)));
+        assert_eq!(
+            react_command(chat.react(id, "😂")),
+            Some((1, Some("😂".into())))
+        );
+
+        chat.toggle_reacting(id);
+        assert!(chat.cancel(), "esc closes the quick row");
+        assert_eq!(chat.reacting(), None);
+    }
+
+    #[test]
+    fn quick_reactions_follow_the_phone_and_keys_pick_them() {
+        let mut chat = opened(vec![incoming(1, NOW - MINUTE)]);
+        assert_eq!(chat.quick_reactions(), DEFAULT_REACTIONS);
+        assert_eq!(react_command(chat.react_quick(0)), None, "nothing selected");
+
+        chat.apply(
+            &Event::Account(copiale_core::Account {
+                reaction_emoji: vec!["🔥".into(), "🎉".into()],
+                ..Default::default()
+            }),
+            true,
+        );
+        assert_eq!(chat.quick_reactions(), ["🔥", "🎉"]);
+        chat.select_last();
+        assert_eq!(
+            react_command(chat.react_quick(1)),
+            Some((1, Some("🎉".into())))
+        );
+        assert_eq!(react_command(chat.react_quick(5)), None, "no sixth");
+    }
+
+    #[test]
+    fn only_sent_messages_in_accepted_chats_take_reactions() {
+        let pending = Message {
+            status: Some(MessageStatus::Pending),
+            ..mine(2, NOW - MINUTE)
+        };
+        let deleted = Message {
+            content: Content::Deleted,
+            ..incoming(3, NOW - MINUTE)
+        };
+        let mut chat = opened(vec![incoming(1, NOW - 2 * MINUTE), pending, deleted]);
+        let reacts = |chat: &Chat| -> Vec<bool> {
+            (0..3)
+                .map(|ix| chat.row(ix).unwrap().actions.react)
+                .collect()
+        };
+        assert_eq!(reacts(&chat), [true, false, false]);
+        assert!(!chat.toggle_reacting(MessageId::new(2)));
+        assert_eq!(react_command(chat.react(MessageId::new(3), "👍")), None);
+
+        let request = ConversationSummary {
+            state: ChatState::Request,
+            ..summary(1, NOW, 0, Some("Alice"))
+        };
+        chat.apply(&Event::ConversationUpdated(request), true);
+        assert_eq!(reacts(&chat), [false, false, false]);
+        let ended = ConversationSummary {
+            ended: true,
+            ..summary(1, NOW, 0, Some("Alice"))
+        };
+        chat.apply(&Event::ConversationUpdated(ended), true);
+        assert_eq!(reacts(&chat), [false, false, false]);
     }
 
     #[test]

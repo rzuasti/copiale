@@ -40,7 +40,9 @@ impl Job {
     fn message_sent_at(&self) -> Timestamp {
         match self.outgoing {
             Outgoing::Text { .. } => self.sent_at,
-            Outgoing::Edit { target, .. } | Outgoing::Delete { target } => target,
+            Outgoing::Edit { target, .. }
+            | Outgoing::Delete { target }
+            | Outgoing::Reaction { target, .. } => target,
         }
     }
 }
@@ -61,7 +63,7 @@ pub(super) struct Sent {
 }
 
 /// How a queued send left the outbox, or why sending stopped. `change` is
-/// set for edits and deletes, rather than new messages.
+/// set for edits, deletes and reactions, rather than new messages.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Outcome {
     Sent {

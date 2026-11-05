@@ -13,7 +13,8 @@ use copiale_core::{
     AttachmentState, BackendError, ChatState, Command, Contact, Content, ConversationId,
     ConversationSummary, Direction, Event, Expiry, FileContents, GroupMasterKey, GroupUpdate,
     Identity, Member, Message, MessageBody, MessageId, MessageStatus, Peer, Quote, Quoted,
-    RecentEmoji, SafetyNumber, ServiceId, StorageFailure, Timestamp, Unsupported, Verification,
+    Reaction, RecentEmoji, SafetyNumber, ServiceId, StorageFailure, Timestamp, Unsupported,
+    Verification,
 };
 use copiale_ui::chat::{
     COMPACT_BELOW, ChatView, Compose, Field, Layout, Notice, NoticeAction, NoticeKey, Overlay,
@@ -295,6 +296,7 @@ fn message(id: i64, direction: Direction, status: Option<MessageStatus>) -> Mess
         read: true,
         status,
         expiry: None,
+        reactions: Vec::new(),
     }
 }
 
@@ -1132,9 +1134,6 @@ fn renders_every_kind_of_content(cx: &mut TestAppContext) {
             quote: None,
         },
         Content::Sticker { emoji: None },
-        Content::Reaction {
-            emoji: "👍".into()
-        },
         Content::Call { video: true },
         Content::Unsupported(Unsupported::Payment),
         Content::GroupChanged(vec![GroupUpdate::Title("Dev".into()), GroupUpdate::Left]),
@@ -1195,7 +1194,6 @@ fn renders_every_kind_of_content(cx: &mut TestAppContext) {
             (1, 0, None),
             (1, 0, None),
             (1, 0, None),
-            (1, 0, None),
             (0, 2, None),
             (0, 1, None),
             (1, 0, None),
@@ -1215,7 +1213,6 @@ fn renders_every_kind_of_content(cx: &mut TestAppContext) {
             None,
             None,
             hour,
-            None
         ]
     );
 }
@@ -1605,6 +1602,170 @@ fn row_actions_work_with_the_mouse(cx: &mut TestAppContext) {
         ui.core.take().as_slice(),
         [.., Command::Delete { id, everyone: false }] if *id == MessageId::new(10)
     ));
+}
+
+fn reaction(author: Option<i64>, emoji: &str) -> Reaction {
+    Reaction {
+        author: author.map(peer),
+        emoji: emoji.into(),
+        sent_at: Timestamp::from_millis(1),
+    }
+}
+
+fn reactions_sent(ui: &Ui) -> Vec<(i64, Option<String>)> {
+    ui.core
+        .take()
+        .into_iter()
+        .filter_map(|command| match command {
+            Command::React { id, emoji } => Some((id.get(), emoji)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[gpui_kit::test]
+fn reactions_show_on_their_message_in_every_style(cx: &mut TestAppContext) {
+    let ui = Ui::ready(cx);
+    chat_with_recent(&ui, cx);
+    let now = Timestamp::now().as_millis();
+    ui.event(
+        Event::MessageUpdated(Message {
+            sent_at: Timestamp::from_millis(now - 60_000),
+            reactions: vec![
+                reaction(Some(1), "👍"),
+                reaction(None, "👍"),
+                reaction(Some(1), "❤️"),
+            ],
+            ..message(10, Direction::Incoming, None)
+        }),
+        cx,
+    );
+    for style in [MessageStyle::Log, MessageStyle::Blocks] {
+        set_style(&ui, style, cx);
+        assert!(ui.shows(("reactions", 10u64), cx), "{style:?}");
+        assert!(!ui.shows(("reactions", 11u64), cx), "{style:?}");
+        // Under the text, inside the message's row.
+        let row = bounds(&ui, ("row", 10u64), cx);
+        let line = bounds(&ui, ("reactions", 10u64), cx);
+        assert!(line.top() > row.top() + px(10.) && line.bottom() <= row.bottom());
+    }
+
+    set_style(&ui, MessageStyle::Bubbles, cx);
+    let bubble = bounds(&ui, ("bubble", 10u64), cx);
+    let pill = bounds(&ui, ("reactions", 10u64), cx);
+    assert!(pill.top() < bubble.bottom() && pill.bottom() > bubble.bottom());
+    assert!(pill.left() > bubble.left() && pill.left() < bubble.left() + px(24.));
+
+    // Clicking ours takes it back.
+    ui.click("reaction-10-0", cx);
+    assert_eq!(reactions_sent(&ui), [(10, None)]);
+    ui.click("reaction-10-1", cx);
+    assert_eq!(reactions_sent(&ui), [(10, Some("❤️".into()))]);
+}
+
+#[gpui_kit::test]
+fn bubble_reactions_keep_their_room(cx: &mut TestAppContext) {
+    let ui = Ui::ready(cx);
+    ui.click(("conversation", 1u64), cx);
+    ui.core.take();
+    cx.update(|cx| settings::change(Setting::Density(Density::Compact), cx));
+    set_style(&ui, MessageStyle::Bubbles, cx);
+    let day = 86_400_000;
+    let at = |id: i64, millis: u64| Message {
+        sent_at: Timestamp::from_millis(millis),
+        received_at: Timestamp::from_millis(millis),
+        content: Content::text("Test"),
+        ..message(id, Direction::Outgoing, Some(MessageStatus::Sent))
+    };
+    ui.event(
+        Event::Messages {
+            conversation: ConversationId::new(1),
+            before: None,
+            messages: vec![
+                at(10, 10 * day),
+                Message {
+                    reactions: vec![reaction(Some(1), "❤️")],
+                    ..at(11, 11 * day)
+                },
+                at(12, 11 * day + 3_600_000),
+            ],
+        },
+        cx,
+    );
+    for _ in 0..3 {
+        ui.frame(cx);
+    }
+    let row = bounds(&ui, ("row", 11u64), cx);
+    let name = bounds(&ui, ("bubble-name", 11u64), cx);
+    let bubble = bounds(&ui, ("bubble", 11u64), cx);
+    let pill = bounds(&ui, ("reactions", 11u64), cx);
+    let next = bounds(&ui, ("row", 12u64), cx);
+    assert!(name.top() >= row.top(), "{name:?} in {row:?}");
+    assert!(pill.bottom() <= row.bottom(), "{pill:?} in {row:?}");
+    assert!(pill.top() < bubble.bottom() - px(6.), "over the edge");
+    assert!(pill.bottom() > bubble.bottom() + px(6.));
+    assert!(next.top() >= row.bottom(), "{next:?} after {row:?}");
+}
+
+#[gpui_kit::test]
+fn reacting_from_the_actions_and_the_keyboard(cx: &mut TestAppContext) {
+    let ui = Ui::ready(cx);
+    chat_with_recent(&ui, cx);
+
+    ui.hover(("row", 10u64), cx);
+    ui.click(("react", 10u64), cx);
+    assert!(ui.shows(("quick-reactions", 10u64), cx));
+    ui.click("quick-10-1", cx);
+    assert_eq!(reactions_sent(&ui), [(10, Some("👍".into()))]);
+    assert!(!ui.shows(("quick-reactions", 10u64), cx));
+
+    ui.hover(("row", 10u64), cx);
+    ui.click(("react", 10u64), cx);
+    ui.click(("quick-more", 10u64), cx);
+    assert!(ui.shows("emoji-grid", cx));
+    ui.click(("emoji-cell", 0u64), cx);
+    let picked = reactions_sent(&ui);
+    assert!(matches!(picked.as_slice(), [(10, Some(_))]), "{picked:?}");
+    assert!(!ui.shows("emoji-grid", cx));
+
+    // Selected: + shows the quick reactions with their keys, digits pick.
+    ui.press("shift-up", cx);
+    ui.press("shift-=", cx);
+    assert!(ui.shows(("quick-reactions", 11u64), cx));
+    ui.press("1", cx);
+    assert_eq!(reactions_sent(&ui), [(11, Some("❤️".into()))]);
+    assert_eq!(chat_state(&ui, cx).0, "", "no digit typed");
+    ui.press("escape", cx);
+}
+
+#[gpui_kit::test]
+fn reactions_to_ours_notify(cx: &mut TestAppContext) {
+    let ui = Ui::ready(cx);
+    ui.notifications.take();
+    ui.event(
+        Event::Reacted {
+            conversation: ConversationId::new(2),
+            id: MessageId::new(5),
+            reaction: reaction(Some(2), "👍"),
+        },
+        cx,
+    );
+    let shown: Vec<_> = ui
+        .notifications
+        .take()
+        .into_iter()
+        .filter_map(|action| match action {
+            NoticeAction::Show(notice) => Some((notice.key, notice.title)),
+            NoticeAction::Close(_) => None,
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [(
+            NoticeKey::Reactions(ConversationId::new(2)),
+            "Bob".to_string()
+        )]
+    );
 }
 
 #[gpui_kit::test]
@@ -2311,6 +2472,7 @@ fn settings_mirror_the_account(cx: &mut TestAppContext) {
             read_receipts: true,
             typing_indicators: false,
         },
+        reaction_emoji: Vec::new(),
     };
     ui.event(Event::Account(account.clone()), cx);
     assert_eq!(

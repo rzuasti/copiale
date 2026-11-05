@@ -12,6 +12,7 @@ use super::changes::apply_pending;
 use super::contacts::display_name;
 use super::database::{Database, database_error};
 use super::files::StoredFile;
+use super::reactions::resolve_reactions;
 use crate::model::{
     ChatState, Content, ConversationId, ConversationSummary, Destination, Direction, Expiry,
     GroupId, GroupInfo, GroupMasterKey, GroupRef, Member, Message, MessageBody, MessageId,
@@ -594,7 +595,8 @@ impl Database {
         Ok(at.map(timestamp))
     }
 
-    /// Fills in what `messages` quote and their attachments' state.
+    /// Fills in what `messages` quote, their attachments' state and their
+    /// reactions.
     pub(super) async fn resolve_all(&self, messages: &mut [Message]) -> Result<(), StorageError> {
         let mut conn = self.app.acquire().await.map_err(database_error)?;
         for message in messages {
@@ -707,12 +709,14 @@ pub(super) async fn load_message(
     Ok(message)
 }
 
-/// Fills in what `message` quotes and its attachments' state.
+/// Fills in what `message` quotes, its attachments' state and its
+/// reactions.
 pub(super) async fn resolve(
     conn: &mut sqlx::SqliteConnection,
     message: &mut Message,
 ) -> Result<(), StorageError> {
     resolve_attachments(conn, message).await?;
+    resolve_reactions(conn, message).await?;
     resolve_quote(conn, message).await
 }
 
@@ -854,6 +858,7 @@ pub(super) async fn insert_message(
         read,
         status,
         expiry,
+        reactions: Vec::new(),
     };
     resolve(tx, &mut message).await?;
     Ok(Some(message))
@@ -943,6 +948,7 @@ pub(super) fn message(row: MessageRow) -> Result<Message, StorageError> {
             timer: u32::try_from(timer).unwrap_or(u32::MAX),
             at: row.expires_at.map(timestamp),
         }),
+        reactions: Vec::new(),
     })
 }
 
@@ -1617,21 +1623,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reactions_and_system_lines_arrive_read() {
+    async fn quiet_lines_arrive_read() {
         let (_dir, db) = db().await;
 
-        let reaction = add_content(
-            &db,
-            1,
-            Content::Reaction {
-                emoji: "👍".into()
-            },
-        )
-        .await;
+        let undecryptable = add_content(&db, 1, Content::Undecryptable).await;
         let update = add_content(&db, 2, Content::GroupChanged(vec![GroupUpdate::Avatar])).await;
         let call = add_content(&db, 3, Content::Call { video: false }).await;
 
-        assert!(reaction.read && update.read);
+        assert!(undecryptable.read && update.read);
         assert!(!call.read);
         let summary = db.conversation(call.conversation).await.unwrap().unwrap();
         assert_eq!(summary.unread, 1);
@@ -1683,10 +1682,7 @@ mod tests {
     async fn countdowns_start_on_reading_sending_or_arrival() {
         let (_dir, db) = db().await;
         let unread = timed(&db, Some(1), 100, Content::text("in"), 1_000).await;
-        let reaction = Content::Reaction {
-            emoji: "👍".into()
-        };
-        let quiet = timed(&db, Some(1), 101, reaction, 2_000).await;
+        let quiet = timed(&db, Some(1), 101, Content::Undecryptable, 2_000).await;
         let from_phone = timed(&db, None, 102, Content::text("out"), 3_000).await;
         let system = timed(&db, Some(1), 103, Content::TimerChanged(Some(60)), 4_000).await;
 

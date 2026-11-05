@@ -197,6 +197,7 @@ fn identifiers_and_secrets_are_redacted_in_logs() {
         read: false,
         status: None,
         expiry: None,
+        reactions: Vec::new(),
     });
     let summary = Event::ConversationUpdated(ConversationSummary {
         id: ConversationId::new(1),

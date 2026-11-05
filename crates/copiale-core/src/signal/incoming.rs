@@ -24,8 +24,8 @@ use crate::backend::{Incoming, RetryRequest, Undecryptable};
 use crate::model::{
     self, Attachment, AttachmentKind, AttachmentState, BlockedList, Change, ChatRef, Destination,
     GroupId, GroupMasterKey, GroupRef, GroupUpdate, IdentityKey, IncomingMessage, MessageBody,
-    MessageChange, MessageRef, PhoneNumber, Quote, ReceiptKind, RemoteAttachment, RequestResponse,
-    SentMessage, ServiceId, Timestamp, Unsupported,
+    MessageChange, MessageRef, PhoneNumber, Quote, Reacted, ReceiptKind, RemoteAttachment,
+    RequestResponse, SentMessage, ServiceId, Timestamp, Unsupported,
 };
 use crate::text::{clean_name, clip_body, clip_file_name};
 
@@ -48,6 +48,7 @@ pub(super) fn incoming(
         }
         Received::Content(content) => signal(&content)
             .or_else(|| message_change(&content).map(Incoming::Change))
+            .or_else(|| reaction(&content).map(Incoming::Reaction))
             .or_else(|| received_message(&content, server).map(Incoming::Message))
             .or_else(|| sent_message(&content, server).map(Incoming::Sent)),
         Received::Contacts { complete, saved } => Some(Incoming::ContactsSynced {
@@ -462,6 +463,48 @@ fn message_change(content: &Content) -> Option<MessageChange> {
     })
 }
 
+/// A reaction, or taking one back, from its author or from another of
+/// this account's devices.
+fn reaction(content: &Content) -> Option<Reacted> {
+    let (destination, author, message, sent_at) = match &content.body {
+        ContentBody::DataMessage(message) => {
+            let destination = match &message.group_v2 {
+                Some(context) => Destination::Group(group_ref(context)?),
+                None => Destination::Contact(ServiceId::new(content.metadata.sender.raw_uuid())),
+            };
+            let author = Some(ServiceId::new(content.metadata.sender.raw_uuid()));
+            let sent_at = message
+                .timestamp
+                .unwrap_or_else(|| client_timestamp(content));
+            (destination, author, message, sent_at)
+        }
+        ContentBody::SynchronizeMessage(_) => {
+            let sent = sync_sent(content)?;
+            let message = sent.message.as_ref()?;
+            let sent_at = message.timestamp.or(sent.timestamp)?;
+            (sent_destination(sent, message)?, None, message, sent_at)
+        }
+        _ => return None,
+    };
+    let reaction = message.reaction.as_ref()?;
+    let emoji = match reaction.remove {
+        Some(true) => None,
+        Some(false) | None => Some(reaction.emoji.clone()?),
+    };
+    Some(Reacted {
+        destination,
+        author,
+        target_author: service_id(
+            reaction.target_author_aci_binary.as_deref(),
+            reaction.target_author_aci.as_deref(),
+        )
+        .map(Some)?,
+        target: Timestamp::from_millis(reaction.target_sent_timestamp?),
+        emoji,
+        sent_at: Timestamp::from_millis(sent_at),
+    })
+}
+
 /// What an edit changes a message to: text only, never a system line.
 fn edited_content(message: &DataMessage) -> Option<model::Content> {
     match data_content(message, None, None)? {
@@ -494,13 +537,8 @@ fn data_content(
         let seconds = message.expire_timer.filter(|seconds| *seconds > 0);
         return Some(model::Content::TimerChanged(seconds));
     }
-    if let Some(reaction) = &message.reaction {
-        return match (&reaction.emoji, reaction.remove) {
-            (Some(emoji), Some(false) | None) => Some(model::Content::Reaction {
-                emoji: emoji.clone(),
-            }),
-            _ => None,
-        };
+    if message.reaction.is_some() {
+        return None;
     }
     if let Some(sticker) = &message.sticker {
         return Some(model::Content::Sticker {
@@ -1022,7 +1060,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn stickers_reactions_and_unsupported_content() {
+    fn stickers_and_unsupported_content() {
         let sticker = DataMessage {
             sticker: Some(data_message::Sticker {
                 emoji: Some("🐱".into()),
@@ -1037,21 +1075,14 @@ pub(super) mod tests {
             })
         );
 
-        let reaction = |remove| DataMessage {
+        let reaction = DataMessage {
             reaction: Some(data_message::Reaction {
                 emoji: Some("👍".into()),
-                remove: Some(remove),
                 ..Default::default()
             }),
             ..Default::default()
         };
-        assert_eq!(
-            data(reaction(false)),
-            Some(model::Content::Reaction {
-                emoji: "👍".into()
-            })
-        );
-        assert_eq!(data(reaction(true)), None);
+        assert_eq!(data(reaction), None, "reactions aren't messages");
 
         let view_once = DataMessage {
             is_view_once: Some(true),
@@ -1753,6 +1784,92 @@ pub(super) mod tests {
                     content: model::Content::text("fixed"),
                     at: Timestamp::from_millis(45),
                 },
+            }))
+        );
+    }
+
+    fn reaction(emoji: &str, remove: bool, author: Uuid) -> data_message::Reaction {
+        data_message::Reaction {
+            emoji: Some(emoji.into()),
+            remove: Some(remove),
+            target_author_aci_binary: Some(Aci::from(author).service_id_binary()),
+            target_sent_timestamp: Some(40),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn maps_reactions() {
+        let group = Destination::Group(GroupRef {
+            key: GroupMasterKey::new(KEY),
+            revision: 3,
+        });
+        let added = ContentBody::DataMessage(DataMessage {
+            reaction: Some(reaction("👍", false, ME)),
+            group_v2: group_context(Some(KEY.to_vec())),
+            timestamp: Some(50),
+            ..Default::default()
+        });
+        assert_eq!(
+            received(added),
+            Some(Incoming::Reaction(Reacted {
+                destination: group,
+                author: Some(ServiceId::new(SENDER)),
+                target_author: Some(ServiceId::new(ME)),
+                target: Timestamp::from_millis(40),
+                emoji: Some("👍".into()),
+                sent_at: Timestamp::from_millis(50),
+            }))
+        );
+
+        let removed = ContentBody::DataMessage(DataMessage {
+            reaction: Some(data_message::Reaction {
+                target_author_aci: Some(Aci::from(OTHER).service_id_string()),
+                target_author_aci_binary: None,
+                ..reaction("👍", true, OTHER)
+            }),
+            timestamp: Some(51),
+            ..Default::default()
+        });
+        let Some(Incoming::Reaction(removed)) = received(removed) else {
+            panic!("expected a reaction");
+        };
+        assert_eq!(removed.emoji, None);
+        assert_eq!(removed.target_author, Some(ServiceId::new(OTHER)));
+        assert_eq!(
+            removed.destination,
+            Destination::Contact(ServiceId::new(SENDER))
+        );
+
+        let untargeted = ContentBody::DataMessage(DataMessage {
+            reaction: Some(data_message::Reaction {
+                target_author_aci_binary: None,
+                ..reaction("👍", false, OTHER)
+            }),
+            ..Default::default()
+        });
+        assert_eq!(received(untargeted), None);
+
+        let recipient: SignalServiceId = Aci::from(RECIPIENT).into();
+        let from_phone = sent(Sent {
+            destination_service_id_binary: Some(recipient.service_id_binary()),
+            timestamp: Some(90),
+            message: Some(DataMessage {
+                reaction: Some(reaction("❤️", false, RECIPIENT)),
+                timestamp: Some(90),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        assert_eq!(
+            synced(from_phone),
+            Some(Incoming::Reaction(Reacted {
+                destination: Destination::Contact(ServiceId::new(RECIPIENT)),
+                author: None,
+                target_author: Some(ServiceId::new(RECIPIENT)),
+                target: Timestamp::from_millis(40),
+                emoji: Some("❤️".into()),
+                sent_at: Timestamp::from_millis(90),
             }))
         );
     }

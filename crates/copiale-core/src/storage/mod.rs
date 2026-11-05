@@ -14,6 +14,7 @@ mod files;
 mod identities;
 mod key;
 mod messages;
+mod reactions;
 mod receipts;
 mod recent_emoji;
 mod requests;

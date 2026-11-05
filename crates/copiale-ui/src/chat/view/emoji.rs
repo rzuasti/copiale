@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use copiale_core::{Command, RecentEmoji};
+use copiale_core::{Command, MessageId, RecentEmoji};
 use gpui_kit::component::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -36,9 +36,16 @@ const RECENT_TAB: &str = "🕘";
 /// The open emoji picker.
 pub(super) struct GridState {
     grid: EmojiGrid,
-    /// The composer's selection when opened; the emoji replaces it.
-    at: Range<usize>,
+    /// Where the picked emoji goes.
+    target: GridTarget,
     scroll: UniformListScrollHandle,
+}
+
+enum GridTarget {
+    /// Replaces the composer's selection when opened.
+    Composer(Range<usize>),
+    /// Reacts to the message.
+    Reaction(MessageId),
 }
 
 impl ChatView {
@@ -74,15 +81,20 @@ impl ChatView {
 
     /// Puts a picked emoji in the composer and first among the recent ones.
     fn insert_emoji(&mut self, edit: Edit, window: &mut Window, cx: &mut Context<Self>) {
-        used(&mut self.recent_emoji, &edit.text);
-        self.core.send(Command::SetRecentEmoji(RecentEmoji(
-            self.recent_emoji.clone(),
-        )));
+        self.used_emoji(&edit.text);
         let composer = self.inputs().composer.clone();
         self.emoji.applying(&edit, &composer.read(cx).value());
         apply(&composer, edit, window, cx);
         composer.update(cx, |composer, cx| composer.focus(window, cx));
         cx.notify();
+    }
+
+    /// Puts an emoji first among the recent ones.
+    fn used_emoji(&mut self, emoji: &str) {
+        used(&mut self.recent_emoji, emoji);
+        self.core.send(Command::SetRecentEmoji(RecentEmoji(
+            self.recent_emoji.clone(),
+        )));
     }
 
     pub(super) fn pick_emoji(
@@ -171,10 +183,31 @@ impl ChatView {
             return;
         }
         let at = self.inputs().composer.read(cx).selected_range();
+        self.open_emoji_grid(GridTarget::Composer(at), window, cx);
+    }
+
+    /// Opens the emoji picker to react to a message, closing the quick
+    /// reactions.
+    pub(super) fn pick_reaction(
+        &mut self,
+        id: MessageId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.chat.reacting() == Some(id) {
+            self.chat.toggle_reacting(id);
+        }
+        if self.chat.overlay().is_some() {
+            return;
+        }
+        self.open_emoji_grid(GridTarget::Reaction(id), window, cx);
+    }
+
+    fn open_emoji_grid(&mut self, target: GridTarget, window: &mut Window, cx: &mut Context<Self>) {
         self.emoji.close_picker();
         self.emoji_grid = Some(GridState {
             grid: EmojiGrid::new("", &self.recent_emoji),
-            at,
+            target,
             scroll: UniformListScrollHandle::new(),
         });
         self.inputs().emoji_search.update(cx, |search, cx| {
@@ -224,7 +257,7 @@ impl ChatView {
     }
 
     /// Inserts emoji `ix`, or the selected one, where the composer's
-    /// selection was.
+    /// selection was, or reacts with it.
     fn pick_from_grid(&mut self, ix: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(mut state) = self.emoji_grid.take() else {
             return;
@@ -236,13 +269,21 @@ impl ChatView {
             self.emoji_grid = Some(state);
             return;
         };
-        let len = self.inputs().composer.read(cx).value().len();
-        let range = state.at.start.min(len)..state.at.end.min(len);
-        let edit = Edit {
-            range,
-            text: picked.emoji.to_owned(),
-        };
-        self.insert_emoji(edit, window, cx);
+        match state.target {
+            GridTarget::Composer(at) => {
+                let len = self.inputs().composer.read(cx).value().len();
+                let edit = Edit {
+                    range: at.start.min(len)..at.end.min(len),
+                    text: picked.emoji.to_owned(),
+                };
+                self.insert_emoji(edit, window, cx);
+            }
+            GridTarget::Reaction(id) => {
+                self.used_emoji(picked.emoji);
+                self.react(id, picked.emoji, cx);
+                self.restore_focus(window, cx);
+            }
+        }
     }
 
     fn move_in_grid(&mut self, change: impl FnOnce(&mut EmojiGrid), cx: &mut Context<Self>) {

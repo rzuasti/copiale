@@ -9,9 +9,9 @@ use tokio::sync::oneshot;
 
 use crate::model::{
     Attachment, BlockedList, ChatRef, Destination, GroupId, GroupInfo, GroupMasterKey,
-    GroupMembers, IdentityKey, IncomingMessage, MessageChange, MessageRef, Outgoing, ReceiptKind,
-    RemoteAttachment, RequestResponse, SafetyNumber, SentMessage, ServiceId, StoredChat,
-    StoredIdentity, Timestamp,
+    GroupMembers, IdentityKey, IncomingMessage, MessageChange, MessageRef, Outgoing, Reacted,
+    ReceiptKind, RemoteAttachment, RequestResponse, SafetyNumber, SentMessage, ServiceId,
+    StoredChat, StoredIdentity, Timestamp,
 };
 use crate::storage::Database;
 
@@ -25,6 +25,8 @@ pub enum Incoming {
     Sent(SentMessage),
     /// An edit or delete of an earlier message.
     Change(MessageChange),
+    /// A reaction to a message, or taking one back.
+    Reaction(Reacted),
     /// Messages and whole conversations deleted on another of this
     /// account's devices, for this account only.
     DeletedForMe {
@@ -120,13 +122,16 @@ pub struct PeerIdentity {
     pub safety_number: SafetyNumber,
 }
 
-/// Chats and verifications as Storage Service holds them, at a manifest
-/// version.
+/// Chats, verifications and the quick reactions as Storage Service holds
+/// them, at a manifest version.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StoredChats {
     pub version: u64,
     pub chats: Vec<StoredChat>,
     pub identities: Vec<StoredIdentity>,
+    /// The phone's quick reactions; `None` without an account record,
+    /// empty for Signal's defaults.
+    pub reaction_emoji: Option<Vec<String>>,
 }
 
 /// A group this account created ([`SignalBackend::create_group`]).

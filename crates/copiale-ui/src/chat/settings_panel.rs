@@ -929,6 +929,7 @@ mod tests {
                 read_receipts: true,
                 typing_indicators: false,
             },
+            reaction_emoji: Vec::new(),
         };
         assert_eq!(
             Field::ReadReceipts.value(&config, Some(&account)),

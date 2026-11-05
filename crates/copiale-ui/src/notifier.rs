@@ -243,6 +243,7 @@ fn serve(mut requests: UnboundedReceiver<NoticeAction>, clicks: UnboundedSender<
 fn identifier(key: NoticeKey) -> String {
     match key {
         NoticeKey::Chat(conversation) => format!("chat-{}", conversation.get()),
+        NoticeKey::Reactions(conversation) => format!("reactions-{}", conversation.get()),
         NoticeKey::Backlog => "backlog".into(),
     }
 }

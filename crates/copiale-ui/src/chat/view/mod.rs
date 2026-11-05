@@ -112,6 +112,13 @@ actions!(
         ToggleMute,
         AttachFiles,
         PasteAttachments,
+        ReactSelected,
+        QuickReact1,
+        QuickReact2,
+        QuickReact3,
+        QuickReact4,
+        QuickReact5,
+        QuickReact6,
     ]
 );
 
@@ -184,6 +191,14 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("r", ReplySelected, selecting),
         KeyBinding::new("e", EditSelected, selecting),
         KeyBinding::new("s", SaveSelected, selecting),
+        KeyBinding::new("+", ReactSelected, selecting),
+        KeyBinding::new("shift-=", ReactSelected, selecting),
+        KeyBinding::new("1", QuickReact1, selecting),
+        KeyBinding::new("2", QuickReact2, selecting),
+        KeyBinding::new("3", QuickReact3, selecting),
+        KeyBinding::new("4", QuickReact4, selecting),
+        KeyBinding::new("5", QuickReact5, selecting),
+        KeyBinding::new("6", QuickReact6, selecting),
         KeyBinding::new("enter", OpenSelected, selecting),
         KeyBinding::new("delete", DeleteSelected, selecting),
         KeyBinding::new("backspace", DeleteSelected, selecting),
@@ -634,6 +649,17 @@ impl ChatView {
         for action in self.notices.apply(event, focused) {
             self.notifier.apply(action);
         }
+        if let Event::Reacted {
+            conversation,
+            reaction,
+            ..
+        } = event
+            && let Some(summary) = self.chat.summary(*conversation)
+        {
+            for action in self.notices.reacted(summary, reaction, focused) {
+                self.notifier.apply(action);
+            }
+        }
         let unread = self.chat.has_unread();
         tray::update(cx, |tray| tray.unread = unread);
         if let Event::Conversations(_) = event
@@ -1050,13 +1076,14 @@ impl ChatView {
         cx.notify();
     }
 
-    /// Remeasures rows whose actions appeared or went, since they change
-    /// how the text wraps.
+    /// Remeasures rows whose actions or quick reactions appeared or went,
+    /// since they change how the text wraps.
     fn sync_actions(&mut self) {
         let shown: Vec<_> = [
             self.hovered,
             self.chat.selected(),
             self.chat.confirming_delete(),
+            self.chat.reacting(),
         ]
         .into_iter()
         .flatten()
@@ -1167,6 +1194,32 @@ impl ChatView {
             window.focus(&self.viewer_focus, cx);
             self.sync_video(cx);
         }
+        cx.notify();
+    }
+
+    fn react_selected(&mut self, _: &ReactSelected, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.chat.selected() {
+            self.toggle_reacting(id, cx);
+        }
+    }
+
+    fn quick_react(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let command = self.chat.react_quick(ix);
+        self.send(command);
+        cx.notify();
+    }
+
+    /// Shows or hides the quick reactions under a message.
+    fn toggle_reacting(&mut self, id: MessageId, cx: &mut Context<Self>) {
+        if self.chat.toggle_reacting(id) {
+            cx.notify();
+        }
+    }
+
+    /// Sets our reaction to a message, or takes it back if it's `emoji`.
+    fn react(&mut self, id: MessageId, emoji: &str, cx: &mut Context<Self>) {
+        let command = self.chat.react(id, emoji);
+        self.send(command);
         cx.notify();
     }
 

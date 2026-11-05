@@ -66,9 +66,15 @@ went unsolved until 2011.
     time (edits from the original, not the last edit); at most 100 edits per
     message (`storage::changes`), 10 of our own sent.
   - Work others can cause is bounded: bodies clipped to 64 KiB
-    (`copiale_core::text`), 100 kept changes per author, 3 group fetches per
+    (`copiale_core::text`), 100 kept changes and 100 waiting reactions per
+    author, 3 group fetches per
     sender a minute, each member's profile fetched once an hour, 50 attachments
     downloaded on their own per sender an hour.
+  - Reactions: one per person per message, the latest by sent time (taken
+    back ones kept, so older ones don't return), keyed by the message's
+    author and sent time (`storage::reactions`); one emoji each
+    (`copiale_core::text::is_reaction`), from group members only, sent only
+    in accepted chats. Quick reactions are the phone's, from Storage Service.
   - Quotes: only which message a reply quotes is stored; its text is shown as
     stored in the same chat, else "original message not found".
   - Attachments: downloaded copies in `attachments/` beside the database, each

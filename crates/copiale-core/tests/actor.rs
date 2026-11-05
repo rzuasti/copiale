@@ -14,9 +14,9 @@ use copiale_core::{
     EDIT_WINDOW, Event, Events, Expiry, GroupId, GroupInfo, GroupRef, GroupUpdate, Identity,
     Incoming, IncomingMessage, MAX_SENT_EDITS, Member, Message, MessageBody, MessageChange,
     MessagePreview, MessageRef, MessageStatus, NewAttachment, Outgoing, Peer, PhoneNumber, Quote,
-    Quoted, ReceiptKind, RecentEmoji, RemoteAttachment, RequestResponse, RetryRequest, SentMessage,
-    StorageFailure, StoredChat, StoredChats, StoredIdentity, Timestamp, Undecryptable,
-    Verification,
+    Quoted, Reacted, ReceiptKind, RecentEmoji, RemoteAttachment, RequestResponse, RetryRequest,
+    SentMessage, ServiceId, StorageFailure, StoredChat, StoredChats, StoredIdentity, Timestamp,
+    Undecryptable, Verification,
 };
 use copiale_testkit::{
     DEVICE_NAME, FAKE_LINK_URL, FIRST_CREATED_GROUP, FakeNetwork, FakePhone, ManualClock,
@@ -2943,15 +2943,6 @@ async fn system_lines_and_reactions_arrive_read_but_calls_do_not() {
     // The group's state, stored.
     conversation_updated(&mut running.events).await;
 
-    running.network.deliver(deliver(
-        Content::Reaction {
-            emoji: "👍".into()
-        },
-        101,
-    ));
-    assert!(message_added(&mut running.events).await.read);
-    assert_eq!(conversation_updated(&mut running.events).await.unread, 0);
-
     running
         .network
         .deliver(deliver(Content::Call { video: false }, 102));
@@ -2997,6 +2988,7 @@ async fn settings_are_requested_until_known() {
         Account {
             device_name: Some(DEVICE_NAME.into()),
             settings: AccountSettings::default(),
+            reaction_emoji: Vec::new(),
         }
     );
     expect(&mut running.events, Event::Connected).await;
@@ -3015,6 +3007,7 @@ async fn settings_are_requested_until_known() {
         [Event::Account(Account {
             device_name: Some(DEVICE_NAME.into()),
             settings: synced,
+            reaction_emoji: Vec::new(),
         })]
     );
     stop(running).await;
@@ -3626,6 +3619,211 @@ async fn own_messages_are_edited_up_to_the_limit() {
     let last = running.network.sent().pop().map(|sent| sent.outgoing);
     let body = MessageBody::new(format!("v{MAX_SENT_EDITS}"));
     assert!(matches!(last, Some(Outgoing::Edit { body: sent, .. }) if sent == body));
+    stop(running).await;
+}
+
+// Reactions
+
+fn reacted(from: Option<u128>, target_author: Option<u128>, target: Timestamp) -> Reacted {
+    Reacted {
+        destination: Destination::Contact(service_id(2)),
+        author: from.map(service_id),
+        target_author: target_author.map(service_id),
+        target,
+        emoji: Some("👍".into()),
+        sent_at: Timestamp::from_millis(500),
+    }
+}
+
+fn reactions(message: &Message) -> Vec<(Option<ServiceId>, &str)> {
+    message
+        .reactions
+        .iter()
+        .map(|reaction| (reaction.author, reaction.emoji.as_str()))
+        .collect()
+}
+
+#[tokio::test]
+async fn reactions_attach_to_their_message_and_notify_on_ours() {
+    let (_dir, mut running) = ready().await;
+    let chat = open_chat(&mut running, 2).await;
+    let ours = sent_text(&mut running, chat, "ship it").await;
+
+    running.network.deliver(Incoming::Reaction(reacted(
+        Some(2),
+        Some(OWN_ID),
+        ours.sent_at,
+    )));
+    let updated = message_updated(&mut running.events).await;
+    assert_eq!(
+        (updated.id, updated.content),
+        (ours.id, Content::text("ship it"))
+    );
+    assert_eq!(updated.reactions.len(), 1);
+    let reaction = updated.reactions[0].clone();
+    assert_eq!(
+        (reaction.author, reaction.emoji.as_str()),
+        (Some(service_id(2)), "👍")
+    );
+    expect(
+        &mut running.events,
+        Event::Reacted {
+            conversation: chat,
+            id: ours.id,
+            reaction,
+        },
+    )
+    .await;
+
+    // Taken back: no notification, and the chat list stays.
+    running.network.deliver(Incoming::Reaction(Reacted {
+        emoji: None,
+        sent_at: Timestamp::from_millis(600),
+        ..reacted(Some(2), Some(OWN_ID), ours.sent_at)
+    }));
+    assert!(
+        message_updated(&mut running.events)
+            .await
+            .reactions
+            .is_empty()
+    );
+    assert!(flush(&mut running).await.is_empty());
+
+    // Ours from the phone, on their message: no notification.
+    running.network.deliver(incoming(2, 700, "done"));
+    let theirs = message_added(&mut running.events).await;
+    conversation_updated(&mut running.events).await;
+    running.network.deliver(Incoming::Reaction(Reacted {
+        sent_at: Timestamp::from_millis(800),
+        ..reacted(None, Some(2), theirs.sent_at)
+    }));
+    let updated = message_updated(&mut running.events).await;
+    assert_eq!(reactions(&updated), [(None, "👍")]);
+    assert!(flush(&mut running).await.is_empty());
+    stop(running).await;
+}
+
+#[tokio::test]
+async fn own_reactions_are_set_replaced_and_taken_back() {
+    let (_dir, mut running) = ready().await;
+    let chat = open_chat(&mut running, 2).await;
+    sent_text(&mut running, chat, "lunch?").await;
+    running.network.deliver(incoming(2, 200, "yes"));
+    let theirs = message_added(&mut running.events).await;
+    conversation_updated(&mut running.events).await;
+
+    let react = |emoji: Option<&str>| Command::React {
+        id: theirs.id,
+        emoji: emoji.map(str::to_owned),
+    };
+    send(&running, react(Some("👍")));
+    assert_eq!(
+        reactions(&message_updated(&mut running.events).await),
+        [(None, "👍")]
+    );
+    send(&running, react(Some("😂")));
+    assert_eq!(
+        reactions(&message_updated(&mut running.events).await),
+        [(None, "😂")]
+    );
+    // Unchanged, nothing to take back, or not an emoji: nothing.
+    send(&running, react(Some("😂")));
+    send(&running, react(Some("ok")));
+    send(&running, react(None));
+    assert!(
+        message_updated(&mut running.events)
+            .await
+            .reactions
+            .is_empty()
+    );
+    send(&running, react(None));
+    assert!(flush(&mut running).await.is_empty());
+
+    until(&running, |network| network.sent().len() == 4).await;
+    let sent: Vec<_> = running.network.sent()[1..]
+        .iter()
+        .map(|sent| sent.outgoing.clone())
+        .collect();
+    let reaction = |emoji: &str, remove| Outgoing::Reaction {
+        author: Some(service_id(2)),
+        target: theirs.sent_at,
+        emoji: emoji.into(),
+        remove,
+    };
+    assert_eq!(
+        sent,
+        [
+            reaction("👍", false),
+            reaction("😂", false),
+            reaction("😂", true)
+        ]
+    );
+    stop(running).await;
+}
+
+#[tokio::test]
+async fn reactions_go_out_only_in_accepted_chats() {
+    let (_dir, mut running) = ready().await;
+    running.network.deliver(incoming(1, 100, "hello?"));
+    let request = message_added(&mut running.events).await;
+    conversation_updated(&mut running.events).await;
+
+    send(
+        &running,
+        Command::React {
+            id: request.id,
+            emoji: Some("👍".into()),
+        },
+    );
+    assert!(flush(&mut running).await.is_empty());
+    assert_eq!(running.network.sends_started(), 0);
+    stop(running).await;
+}
+
+#[tokio::test]
+async fn group_reactions_come_only_from_members() {
+    let (_dir, mut running) = ready().await;
+    running.network.set_group(group_key(1), named_dev_group(3));
+    let group = group_ref(1, 3);
+    let (message, _) = receive_in_group(&mut running, group, 1, 100).await;
+
+    let reaction = |from| {
+        Incoming::Reaction(Reacted {
+            destination: Destination::Group(group),
+            ..reacted(Some(from), Some(1), message.sent_at)
+        })
+    };
+    running.network.deliver(reaction(7));
+    running.network.deliver(reaction(2));
+    // Group fetches may update the chat meanwhile.
+    let events: Vec<_> = flush(&mut running)
+        .await
+        .into_iter()
+        .filter(|event| !matches!(event, Event::ConversationUpdated(_)))
+        .collect();
+    let [Event::MessageUpdated(updated)] = events.as_slice() else {
+        panic!("expected one update and no notice, got {events:?}");
+    };
+    assert_eq!(reactions(updated), [(Some(service_id(2)), "👍")]);
+    stop(running).await;
+}
+
+#[tokio::test]
+async fn quick_reactions_come_from_storage_service() {
+    let (_dir, mut running) = ready().await;
+    let emoji: Vec<String> = ["🔥", "👍"].map(str::to_owned).to_vec();
+    running.network.set_stored_chats(StoredChats {
+        version: 1,
+        reaction_emoji: Some(emoji.clone()),
+        ..StoredChats::default()
+    });
+    running.network.deliver(Incoming::StorageChanged);
+    let account = loop {
+        if let Event::Account(account) = next_event(&mut running.events).await {
+            break account;
+        }
+    };
+    assert_eq!(account.reaction_emoji, emoji);
     stop(running).await;
 }
 
@@ -4973,6 +5171,7 @@ async fn storage_service_accepts_and_blocks_chats() {
             stored(contact_chat(9), true, false),
         ],
         identities: Vec::new(),
+        reaction_emoji: None,
     });
 
     running.network.deliver(Incoming::StorageChanged);
@@ -5008,6 +5207,7 @@ async fn the_blocked_list_is_asked_for_until_storage_service_is_read() {
             blocked: false,
         }],
         identities: Vec::new(),
+        reaction_emoji: None,
     });
     running.network.deliver(Incoming::StorageChanged);
     conversation_updated(&mut running.events).await;

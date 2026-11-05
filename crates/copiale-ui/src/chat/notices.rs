@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use copiale_core::config::NotificationContent;
 use copiale_core::{
     ChatState, Content, ConversationId, ConversationSummary, Direction, Event, Message, Peer,
+    Reaction,
 };
 
 use super::content::summary;
@@ -20,6 +21,8 @@ const MAX_PREVIEW: usize = 200;
 pub enum NoticeKey {
     /// New messages in a chat.
     Chat(ConversationId),
+    /// Reactions to our messages in a chat.
+    Reactions(ConversationId),
     /// Messages that arrived while offline.
     Backlog,
 }
@@ -47,6 +50,8 @@ pub struct Notices {
     content: NotificationContent,
     /// Messages notified per chat since it was last read.
     counts: HashMap<ConversationId, u32>,
+    /// Chats with a reaction notice shown.
+    reacted: HashSet<ConversationId>,
     /// New messages to notify once their conversation's update arrives,
     /// which names it.
     waiting: Vec<Message>,
@@ -65,6 +70,7 @@ impl Notices {
         Self {
             content,
             counts: HashMap::new(),
+            reacted: HashSet::new(),
             waiting: Vec::new(),
             backlog: None,
         }
@@ -87,6 +93,11 @@ impl Notices {
             .counts
             .drain()
             .map(|(id, _)| NoticeAction::Close(NoticeKey::Chat(id)))
+            .chain(
+                self.reacted
+                    .drain()
+                    .map(|id| NoticeAction::Close(NoticeKey::Reactions(id))),
+            )
             .collect();
         actions.push(NoticeAction::Close(NoticeKey::Backlog));
         actions
@@ -129,6 +140,41 @@ impl Notices {
         Vec::new()
     }
 
+    /// Someone reacted to our message in `summary`'s chat: the latest
+    /// shows, unless the chat is focused, a message request, or queued
+    /// messages are arriving. `name` leaves out the emoji.
+    pub fn reacted(
+        &mut self,
+        summary: &ConversationSummary,
+        reaction: &Reaction,
+        focused: Option<ConversationId>,
+    ) -> Vec<NoticeAction> {
+        let Some(author) = reaction.author else {
+            return Vec::new();
+        };
+        if self.content == NotificationContent::Off
+            || focused == Some(summary.id)
+            || summary.state != ChatState::Accepted
+            || self.backlog.is_some()
+        {
+            return Vec::new();
+        }
+        let who = isolate(&sender_name(summary, author));
+        let body = match self.content {
+            NotificationContent::Message => {
+                format!("{who} reacted {} to your message", reaction.emoji)
+            }
+            _ => format!("{who} reacted to your message"),
+        };
+        self.reacted.insert(summary.id);
+        vec![NoticeAction::Show(Notice {
+            key: NoticeKey::Reactions(summary.id),
+            title: title(summary),
+            body,
+            quiet: false,
+        })]
+    }
+
     fn updated(&mut self, summary: &ConversationSummary) -> Vec<NoticeAction> {
         let (new, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.waiting)
             .into_iter()
@@ -158,15 +204,21 @@ impl Notices {
         ))]
     }
 
+    /// Closes the chat's notices.
     fn close(&mut self, conversation: ConversationId) -> Vec<NoticeAction> {
-        match self.counts.remove(&conversation) {
-            Some(_) => vec![NoticeAction::Close(NoticeKey::Chat(conversation))],
-            None => Vec::new(),
-        }
+        let messages = self
+            .counts
+            .remove(&conversation)
+            .map(|_| NoticeAction::Close(NoticeKey::Chat(conversation)));
+        let reactions = self
+            .reacted
+            .remove(&conversation)
+            .then_some(NoticeAction::Close(NoticeKey::Reactions(conversation)));
+        messages.into_iter().chain(reactions).collect()
     }
 }
 
-/// Incoming and waiting to be read; reactions and system lines don't count.
+/// Incoming and waiting to be read; system lines don't count.
 fn notable(message: &Message) -> bool {
     message.direction == Direction::Incoming && !message.read && !message.content.is_quiet()
 }
@@ -315,6 +367,7 @@ mod tests {
             read: false,
             status: None,
             expiry: None,
+            reactions: Vec::new(),
         }
     }
 
@@ -338,6 +391,84 @@ mod tests {
                 NoticeAction::Close(_) => None,
             })
             .collect()
+    }
+
+    fn reaction(author: Option<u128>) -> Reaction {
+        Reaction {
+            author: author.map(peer),
+            emoji: "👍".into(),
+            sent_at: Timestamp::from_millis(1),
+        }
+    }
+
+    #[test]
+    fn reactions_to_ours_notify_until_read() {
+        let mut notices = Notices::new(NotificationContent::Message);
+        let actions = notices.reacted(&group(0), &reaction(Some(1)), None);
+        assert_eq!(
+            shown(&actions),
+            [("Dev", "\u{2068}Alice\u{2069} reacted 👍 to your message")]
+        );
+        assert_eq!(
+            actions[0],
+            NoticeAction::Show(Notice {
+                key: NoticeKey::Reactions(chat_id(9)),
+                title: "Dev".into(),
+                body: "\u{2068}Alice\u{2069} reacted 👍 to your message".into(),
+                quiet: false,
+            })
+        );
+        let read = notices.apply(&Event::ConversationUpdated(group(0)), None);
+        assert_eq!(
+            read,
+            [NoticeAction::Close(NoticeKey::Reactions(chat_id(9)))]
+        );
+
+        let mut names = Notices::new(NotificationContent::Name);
+        let actions = names.reacted(&summary(1, 0), &reaction(Some(1)), None);
+        assert_eq!(
+            shown(&actions),
+            [(
+                "Contact 1",
+                "\u{2068}Contact 1\u{2069} reacted to your message"
+            )]
+        );
+    }
+
+    #[test]
+    fn some_reactions_dont_notify() {
+        let mut off = Notices::new(NotificationContent::Off);
+        assert!(
+            off.reacted(&summary(1, 0), &reaction(Some(1)), None)
+                .is_empty()
+        );
+        let mut notices = Notices::new(NotificationContent::Message);
+        let focused = Some(chat_id(1));
+        assert!(
+            notices
+                .reacted(&summary(1, 0), &reaction(Some(1)), focused)
+                .is_empty()
+        );
+        assert!(
+            notices
+                .reacted(&summary(1, 0), &reaction(None), None)
+                .is_empty()
+        );
+        let request = ConversationSummary {
+            state: ChatState::Request,
+            ..summary(1, 0)
+        };
+        assert!(
+            notices
+                .reacted(&request, &reaction(Some(1)), None)
+                .is_empty()
+        );
+        notices.apply(&Event::Connected, None);
+        assert!(
+            notices
+                .reacted(&summary(1, 0), &reaction(Some(1)), None)
+                .is_empty()
+        );
     }
 
     #[test]
@@ -471,14 +602,12 @@ mod tests {
         let focused = Some(chat_id(1));
         assert!(receive(&mut notices, message(1, 1, "hi"), summary(1, 1), focused).is_empty());
 
-        let reaction = Message {
-            content: Content::Reaction {
-                emoji: "👍".into()
-            },
+        let quiet = Message {
+            content: Content::Undecryptable,
             read: true,
             ..message(2, 2, "")
         };
-        assert!(receive(&mut notices, reaction, summary(2, 0), None).is_empty());
+        assert!(receive(&mut notices, quiet, summary(2, 0), None).is_empty());
         let outgoing = Message {
             direction: Direction::Outgoing,
             sender: None,

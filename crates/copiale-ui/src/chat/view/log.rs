@@ -20,14 +20,16 @@ use gpui_kit::{
 use crate::chat::jumbo::jumbo_size;
 use crate::chat::layout::Spacing;
 use crate::chat::model::{Row, member_list, title};
+use crate::chat::reactions::MAX_SHOWN;
 use crate::chat::text::{isolate, message_markdown};
 use crate::kinetic::kinetic;
 use crate::settings::Settings;
 use crate::theme::{self, ActivePalette as _, Fonts};
 
 use super::{
-    Cancel, ChatView, DeleteForEveryone, DeleteForMe, EMOJI_PICKING, LOG_PADDING, TogglePalette,
-    full_size, key_hint,
+    Cancel, ChatView, DeleteForEveryone, DeleteForMe, EMOJI_PICKING, LOG_PADDING, QuickReact1,
+    QuickReact2, QuickReact3, QuickReact4, QuickReact5, QuickReact6, TogglePalette, full_size,
+    key_hint,
 };
 
 /// Load the previous page when the top visible row is this close to the
@@ -37,6 +39,15 @@ const LOAD_OLDER_WITHIN: usize = 20;
 const PREFIX_SIZE: Rems = rems(0.875);
 
 const MAX_SENDER_CHARS: usize = 24;
+
+/// A bubble's reaction pill: its height, how far it rises above its slot
+/// (the column's gap, then 8px over the bubble's bottom edge), and how far
+/// in from the bubble's side.
+const PILL_HEIGHT: Pixels = px(22.);
+const PILL_OVERLAP: Pixels = px(12.);
+const PILL_INSET: Pixels = px(10.);
+/// Extra room at the bottom of a bubble with reactions.
+const PILL_CLEARANCE: Pixels = px(8.);
 
 impl ChatView {
     pub(super) fn render_conversation_pane(
@@ -132,6 +143,13 @@ impl ChatView {
                     .on_action(cx.listener(Self::reply_selected))
                     .on_action(cx.listener(Self::edit_selected))
                     .on_action(cx.listener(Self::delete_selected))
+                    .on_action(cx.listener(Self::react_selected))
+                    .on_action(cx.listener(|view, _: &QuickReact1, _, cx| view.quick_react(0, cx)))
+                    .on_action(cx.listener(|view, _: &QuickReact2, _, cx| view.quick_react(1, cx)))
+                    .on_action(cx.listener(|view, _: &QuickReact3, _, cx| view.quick_react(2, cx)))
+                    .on_action(cx.listener(|view, _: &QuickReact4, _, cx| view.quick_react(3, cx)))
+                    .on_action(cx.listener(|view, _: &QuickReact5, _, cx| view.quick_react(4, cx)))
+                    .on_action(cx.listener(|view, _: &QuickReact6, _, cx| view.quick_react(5, cx)))
                     .on_action(cx.listener(Self::save_selected))
                     .on_action(cx.listener(Self::open_selected))
                     .on_action(cx.listener(Self::delete_for_everyone))
@@ -255,6 +273,10 @@ impl ChatView {
                 timestamps: layout.timestamps,
                 time: self.chat.clock().time(row.message.sent_at),
                 media: RefCell::new(self.render_media(&row, spacing.media, cx)),
+                quick: match row.reacting {
+                    true => self.chat.quick_reactions(),
+                    false => Vec::new(),
+                },
             };
             return render_log_row(row, hovered, &style, window, cx);
         }
@@ -284,6 +306,8 @@ struct LogStyle {
     time: String,
     /// Its attachments, taken by the text.
     media: RefCell<Vec<AnyElement>>,
+    /// The quick reactions, if they show under it.
+    quick: Vec<String>,
 }
 
 /// A message in the configured style, after its day label; system lines
@@ -430,7 +454,9 @@ fn log_row(
                 .min_w_0()
                 .text_color(text)
                 .children(message_text(row, style, window, cx))
-                .children(shown.then(|| row_actions(row, muted, mono.clone(), cx))),
+                .children(reaction_line(row, false, cx))
+                .children(shown.then(|| row_actions(row, muted, mono.clone(), cx)))
+                .children(quick_reactions(row, &style.quick, cx)),
         )
         .children(message_meta(row, hover_time, &style.time, cx))
         .children(message_failures(row, cx))
@@ -484,7 +510,9 @@ fn block_row(
                 .text_color(text)
                 .children(header)
                 .children(message_text(row, style, window, cx))
-                .children(shown.then(|| row_actions(row, muted, mono.clone(), cx))),
+                .children(reaction_line(row, false, cx))
+                .children(shown.then(|| row_actions(row, muted, mono.clone(), cx)))
+                .children(quick_reactions(row, &style.quick, cx)),
         )
         .children(message_meta(row, hover_time, &style.time, cx))
         .children(message_failures(row, cx))
@@ -527,7 +555,12 @@ fn bubble_row(
         .id(("bubble", row.message.id.get() as u64))
         .min_w_0()
         .px(style.spacing.bubble_padding.0)
-        .py(style.spacing.bubble_padding.1)
+        .pt(style.spacing.bubble_padding.1)
+        // Room for the reaction pill over the bottom edge.
+        .pb(match row.reactions.is_empty() {
+            true => style.spacing.bubble_padding.1,
+            false => style.spacing.bubble_padding.1 + PILL_CLEARANCE,
+        })
         .rounded(px(12.))
         .bg(if outgoing {
             accent.opacity(0.2)
@@ -561,8 +594,10 @@ fn bubble_row(
                 .when(!outgoing, |column| column.items_start())
                 .children(name)
                 .child(bubble)
+                .children(reaction_line(row, true, cx))
                 .children(message_failures(row, cx))
-                .children(shown.then(|| row_actions(row, muted, mono.clone(), cx))),
+                .children(shown.then(|| row_actions(row, muted, mono.clone(), cx)))
+                .children(quick_reactions(row, &style.quick, cx)),
         )
 }
 
@@ -744,6 +779,13 @@ fn row_actions(
                 .into_any_element(),
         );
     } else {
+        if row.actions.react {
+            items.push(
+                action("react", if keys { "+ react" } else { "react" })
+                    .on_click(cx.listener(move |view, _, _, cx| view.toggle_reacting(id, cx)))
+                    .into_any_element(),
+            );
+        }
         if row.actions.reply {
             items.push(
                 action("reply", if keys { "r reply" } else { "reply" })
@@ -807,6 +849,174 @@ fn row_actions(
         .into_any_element()
 }
 
+/// The message's reactions: a muted line under the text, or with `pill`, a
+/// pill over the bubble's bottom edge. Ours in accent; clicking one sets
+/// or takes back ours; hovering names who reacted. Selected, every emoji
+/// shows with names.
+fn reaction_line(row: &Row<'_>, pill: bool, cx: &mut Context<ChatView>) -> Option<AnyElement> {
+    if row.reactions.is_empty() {
+        return None;
+    }
+    let palette = cx.palette();
+    let (muted, accent) = (palette.text_muted, palette.accent);
+    let id = row.message.id;
+    let n = id.get();
+    let names = row.selected;
+    let shown = match names {
+        true => row.reactions.len(),
+        false => row.reactions.len().min(MAX_SHOWN),
+    };
+    let tip = |text: SharedString| {
+        move |window: &mut Window, cx: &mut App| {
+            gpui_kit::component::tooltip::Tooltip::new(text.clone()).build(window, cx)
+        }
+    };
+    let chips = row.reactions[..shown].iter().enumerate().map(|(ix, chip)| {
+        let emoji = chip.emoji.clone();
+        div()
+            .id(SharedString::from(format!("reaction-{n}-{ix}")))
+            .flex_none()
+            .cursor_pointer()
+            .text_color(if chip.mine { accent } else { muted })
+            .child(chip.label(names))
+            .tooltip(tip(chip.names.join(", ").into()))
+            .on_click(cx.listener(move |view, _, _, cx| view.react(id, &emoji, cx)))
+            .test_support()
+            .into_any_element()
+    });
+    let hidden = &row.reactions[shown..];
+    let more = (!hidden.is_empty()).then(|| {
+        let names: Vec<_> = hidden.iter().map(|chip| chip.label(true)).collect();
+        div()
+            .id(SharedString::from(format!("reactions-more-{n}")))
+            .flex_none()
+            .text_color(muted)
+            .child(format!("+{}", hidden.len()))
+            .tooltip(tip(names.join("  ").into()))
+            .test_support()
+            .into_any_element()
+    });
+    let line = h_flex()
+        .id(("reactions", n as u64))
+        .flex_wrap()
+        .gap_x_2()
+        .text_sm()
+        .children(chips)
+        .children(more)
+        .test_support();
+    if !pill {
+        return Some(line.into_any_element());
+    }
+    let pill = line
+        .absolute()
+        .top(-PILL_OVERLAP)
+        .map(|pill| match row.message.direction {
+            Direction::Outgoing => pill.right(PILL_INSET),
+            Direction::Incoming => pill.left(PILL_INSET),
+        })
+        .h(PILL_HEIGHT)
+        .items_center()
+        .px_1p5()
+        .rounded(PILL_HEIGHT / 2.)
+        .bg(pill_background(palette.background))
+        .whitespace_nowrap();
+    // Layout keeps room for the part below the bubble; negative margins
+    // would collapse the row.
+    Some(
+        div()
+            .relative()
+            .w_full()
+            .h(PILL_HEIGHT - PILL_OVERLAP)
+            .child(pill)
+            .into_any_element(),
+    )
+}
+
+/// The log's background, a shade lighter (darker in light themes) and
+/// opaque.
+fn pill_background(background: Hsla) -> Hsla {
+    let shift = if background.l < 0.5 { 0.06 } else { -0.06 };
+    Hsla {
+        l: (background.l + shift).clamp(0., 1.),
+        a: 1.,
+        ..background
+    }
+}
+
+/// The quick reactions under a message, ours marked, with their keys when
+/// selected; `…` opens the emoji picker.
+fn quick_reactions(
+    row: &Row<'_>,
+    quick: &[String],
+    cx: &mut Context<ChatView>,
+) -> Option<AnyElement> {
+    if !row.reacting {
+        return None;
+    }
+    let palette = cx.palette();
+    let (muted, highlight, action) = (
+        palette.text_muted,
+        palette.accent.opacity(0.25),
+        palette.action,
+    );
+    let hover = palette.surface;
+    let mono = cx.theme().mono_font_family.clone();
+    let id = row.message.id;
+    let n = id.get();
+    let ours = row
+        .message
+        .reactions
+        .iter()
+        .find(|reaction| reaction.author.is_none())
+        .map(|reaction| reaction.emoji.as_str());
+    let keys = row.selected;
+    let emoji = quick.iter().enumerate().map(|(ix, emoji)| {
+        let picked = emoji.clone();
+        h_flex()
+            .id(SharedString::from(format!("quick-{n}-{ix}")))
+            .flex_none()
+            .gap_0p5()
+            .px_1()
+            .rounded(px(4.))
+            .cursor_pointer()
+            .when(ours == Some(emoji.as_str()), |cell| cell.bg(highlight))
+            .hover(move |cell| cell.bg(hover))
+            .when(keys, |cell| {
+                cell.child(
+                    div()
+                        .font_family(mono.clone())
+                        .text_xs()
+                        .text_color(muted)
+                        .child(format!("{}", ix + 1)),
+                )
+            })
+            .child(emoji.clone())
+            .on_click(cx.listener(move |view, _, _, cx| view.react(id, &picked, cx)))
+            .test_support()
+            .into_any_element()
+    });
+    let more = div()
+        .id(("quick-more", n as u64))
+        .flex_none()
+        .px_1()
+        .cursor_pointer()
+        .text_color(action)
+        .child("…")
+        .on_click(cx.listener(move |view, _, window, cx| view.pick_reaction(id, window, cx)))
+        .test_support()
+        .into_any_element();
+    Some(
+        h_flex()
+            .id(("quick-reactions", n as u64))
+            .flex_none()
+            .gap_1()
+            .children(emoji)
+            .child(more)
+            .test_support()
+            .into_any_element(),
+    )
+}
+
 /// `text`, cut to `max` characters with an ellipsis.
 fn truncate(text: &str, max: usize) -> Cow<'_, str> {
     match text.char_indices().nth(max) {
@@ -821,6 +1031,15 @@ fn truncate(text: &str, max: usize) -> Cow<'_, str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pills_are_an_opaque_shade_of_the_background() {
+        let dark = pill_background(gpui_kit::hsla(0.6, 0.1, 0.1, 0.8));
+        assert!((dark.l - 0.16).abs() < 1e-6 && dark.a == 1.);
+        let light = pill_background(gpui_kit::hsla(0.6, 0.1, 0.95, 1.));
+        assert!((light.l - 0.89).abs() < 1e-6);
+        assert_eq!((light.h, light.s), (0.6, 0.1));
+    }
 
     #[test]
     fn long_names_are_truncated() {
