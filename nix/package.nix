@@ -41,6 +41,8 @@ in
       };
     };
     cargoBuildFlags = ["--package" "copiale"];
+    # Keep bundled SQLCipher and vendored OpenSSL; nixpkgs forces system libs.
+    dontCargoUseSystemLibs = true;
 
     nativeBuildInputs = [
       pkg-config
